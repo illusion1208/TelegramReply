@@ -85,10 +85,13 @@ class ProvenanceTests(unittest.IsolatedAsyncioTestCase):
         typed = SendRequest(text='My text', version=state['version'], request_id=str(uuid4()))
         await engine.send(1, typed)
         self.assertEqual(self.lookup(typed), (55, 'typed'))
+        engine.client.messages.append(msg(56, 'Another incoming'))
+        await engine.refresh(1)
+        state['replies'] = ['Auto text', 'B', 'C']
         engine.config = Settings(watched=[1], auto_chats=[1])
         auto = SendRequest(text='Auto text', version=state['version'], request_id=str(uuid4()))
         await engine.send(1, auto, automatic=True)
-        self.assertEqual(self.lookup(auto), (56, 'auto'))
+        self.assertEqual(self.lookup(auto), (57, 'auto'))
         self.assertEqual(await engine.style_samples(1), ['I rewrote this', 'My text'])
         self.assertEqual(await engine.style_samples(1, False), ['My text'])
         self.assertEqual([m['source'] for m in state['messages'] if m['out']],
@@ -184,7 +187,7 @@ class MemoryAndPromptTests(unittest.TestCase):
         opener.open.return_value = io.BytesIO(json.dumps(reply).encode())
         with patch('ai.urllib.request.build_opener', return_value=opener):
             self.assertEqual(request_replies(('http://localhost/v1', 'test', '', True, 'natural'),
-                                             messages, previous, personalization=personal), ['a','b','c'])
+                                             messages, previous, personalization=personal).replies, ['a','b','c'])
         self.assertLess(len(opener.open.call_args.args[0].data), MAX_REQUEST_BYTES)
         self.assertRaises(ValueError, request_completion, 'http://localhost/v1', 'x', '', ['x'*MAX_REQUEST_BYTES], .2)
         opener.open.return_value = io.BytesIO(b'x'*(MAX_RESPONSE_BYTES+1))

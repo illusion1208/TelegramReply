@@ -1,4 +1,5 @@
 import json
+import re
 import urllib.request
 from core import build_memory_prompt, build_prompt, parse_memory, parse_replies, valid_endpoint
 
@@ -33,7 +34,18 @@ def request_replies(config, messages, previous=None, followup=False, public_comm
     if not enabled:
         raise ValueError('Cần bật AI')
     prompt = build_prompt(messages, style, previous, followup=followup, public_comment=public_comment, personalization=personalization)
-    return parse_replies(request_completion(base, model, key, prompt, temperature=0.7))
+    result = parse_replies(request_completion(base, model, key, prompt, temperature=0.7))
+    if not (followup or public_comment):
+        mood = result.mood or {}
+        guess = mood.get('guess', '').casefold()
+        signals = mood.get('signals', '').casefold()
+        for reply in result.replies:
+            body = ' '.join(reply.casefold().split())
+            copied_guess = guess not in ('', 'chưa rõ') and (body == guess or (len(guess.split()) >= 3 and guess in body))
+            note_label = re.search(r'\b(nhận xét riêng|nhận xét tâm trạng|độ tin cậy|mood)\s*:', body)
+            if note_label or copied_guess or (len(signals) >= 18 and signals in body):
+                raise ValueError('AI đã trộn nhận xét riêng vào bản nháp')
+    return result
 
 
 def request_contact_memory(base, model, key, messages, profile):

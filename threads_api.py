@@ -689,10 +689,10 @@ class ThreadsAPIEngine(Engine):
         if self.targets.get(chat_id,{}).get('type') != 'public_post':
             await super().auto_reply(chat_id)
 
-    async def generate_once(self, chat_id, manual=None, previous=None, reply_index=None, followup=False):
+    async def generate_once(self, chat_id, manual=None, previous=None, reply_index=None, followup=False, action=''):
         if self.targets.get(chat_id,{}).get('type') == 'public_post':
             followup = False
-        return await super().generate_once(chat_id, manual, previous, reply_index, followup)
+        return await super().generate_once(chat_id, manual, previous, reply_index, followup, action)
 
     def _load_targets(self):
         if self.targets_path.exists():

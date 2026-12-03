@@ -187,6 +187,8 @@ class Engine:
         state['version'] += 1
         state['replies'] = []
         state['source_replies'] = []
+        state['mood'] = None
+        state.pop('auto_hold_reason', None)
         state['reply_kind'] = 'reply'
         state['status'] = 'Ngữ cảnh thay đổi; đang cập nhật'
 
@@ -630,6 +632,7 @@ class Engine:
             state['status'] = 'Đang tạo gợi ý…'
             profile = self.contact_context(chat_id)['profile']
             samples = await self.style_samples(chat_id, profile['learn_edits'])
+            public_comment = getattr(self, 'targets', {}).get(chat_id, {}).get('type') in ('public_post', 'comment', 'post')
             candidates = [choice['model']] + ([choice['backup_model']] if choice.get('backup_model') else [])
             for index, selected in enumerate(candidates):
                 if revision != state['version'] or config != self.config.model_dump():
@@ -649,9 +652,9 @@ class Engine:
                     extra['personalization'] = {'profile': profile, 'style_samples': samples,
                                                 'intent': choice.get('intent', ''), 'action': action,
                                                 'reply_index': reply_index, 'now': datetime.now(timezone.utc).isoformat()}
-                    if getattr(self,'targets',{}).get(chat_id,{}).get('type') == 'public_post':
+                    if public_comment:
                         extra['public_comment'] = True
-                    replies = await asyncio.to_thread(request_replies,
+                    result = await asyncio.to_thread(request_replies,
                         (self.proxy_url, selected, self.proxy_key, True, choice.get('styles') or [choice['style']]),
                         state['messages'].copy(), previous=previous,
                         **extra)
@@ -664,6 +667,13 @@ class Engine:
                     state['status'] = 'Model chính lỗi; đang dùng model dự phòng…'
             if revision == state['version'] and config == self.config.model_dump():
                 self.retry_chats.pop(chat_id, None)
+                private = not (followup or public_comment)
+                state['mood'] = result.mood if private else None
+                if private and result.hold:
+                    state['auto_hold_reason'] = 'mood'
+                elif not private or reply_index is None:
+                    state.pop('auto_hold_reason', None)
+                replies = result.replies
                 if reply_index is not None:
                     sources = source_drafts if len(source_drafts) == 3 else ['', '', '']
                     sources[reply_index] = replies[reply_index]
@@ -684,6 +694,12 @@ class Engine:
                 return True
         return False
 
+    def hold_auto_reply(self, state):
+        if state.get('auto_hold_reason') != 'mood':
+            return False
+        state['status'] = 'Tự chat: chờ anh xem và gửi'
+        return True
+
     async def auto_reply(self, chat_id):
         if not self.config.enabled or chat_id not in self.config.auto_chats:
             return
@@ -699,9 +715,13 @@ class Engine:
             seen = db.execute('SELECT message_id FROM auto_seen WHERE chat_id=?', (chat_id,)).fetchone()
         if seen is None or incoming_id <= seen[0]:
             return
+        if self.hold_auto_reply(state):
+            return
         state['status'] = 'Tự chat: chờ 15 giây trước khi gửi; tắt Tự chat để dừng'
         await asyncio.sleep(15)
         if not self.config.enabled or chat_id not in self.config.auto_chats or revision != state['version']:
+            return
+        if self.hold_auto_reply(state) or not state['replies'] or text != state['replies'][0]:
             return
         key = str(uuid5(NAMESPACE_URL, f'telegram-reply:auto:{chat_id}:{incoming_id}'))
         with closing(sqlite3.connect(self.send_db)) as db, db:
@@ -753,6 +773,13 @@ class Engine:
             if automatic and (not self.config.enabled or chat_id not in self.config.auto_chats):
                 raise HTTPException(409, 'Tự chat đã tắt; chưa gửi')
             state = self.chat_state(chat_id)
+            if automatic:
+                if self.hold_auto_reply(state):
+                    raise HTTPException(409, 'Anh cần xem gợi ý trước khi gửi')
+                if (state.get('reply_kind') == 'followup' or not state['replies']
+                        or state['replies'][0] != request.text or not state['messages']
+                        or state['messages'][-1]['out'] or not state['messages'][-1].get('is_text', True)):
+                    raise HTTPException(409, 'Tin mới hoặc gợi ý đã đổi; chưa Tự chat')
             originals = state.get('source_replies', [])
             index = request.reply_index
             original = originals[index] if index is not None and index < len(originals) else ''

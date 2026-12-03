@@ -262,6 +262,7 @@
       .pick-options {order:-4;}
       .pick-options strong {margin-right:auto;font-size:14px;}
       #draft-status {order:-3;}
+      #reply-mood {margin:4px 0;color:var(--text-muted);font-size:12px;line-height:1.35;overflow-wrap:anywhere;}
       .reply-card {flex-direction:column;align-items:stretch;border:0;border-bottom:1px solid var(--border-subtle);border-radius:0;padding:0;gap:0;}
       .reply-card>.reply-textarea,.reply-card-header,.reply-card>.quick-actions,.suggestions-header,.intent-label {display:none;}
       .pick-tools .reply-card-header,.pick-tools .quick-actions,.pick-tools .suggestions-header {display:flex;}
@@ -576,6 +577,7 @@
                 <input id="reply-intent" maxlength="500" placeholder="Ví dụ: từ chối nhẹ nhưng vẫn muốn nói chuyện tiếp">
               </label>
               <p id="draft-status" role="status" aria-live="polite" class="hidden" style="font-size:13px;color:var(--text-muted);padding:8px 0"></p>
+              <p id="reply-mood" class="hidden"></p>
               <div class="suggestions-grid">
                 <!-- Suggestion 1 -->
                 <div class="reply-card">
@@ -798,6 +800,8 @@
       var sendSupported = !isThreadsInbox;
       var singleRewrite = null;
       var replyRequestEpoch = 0;
+      var chatSnapshotRequest = 0;
+      var chatSnapshotApplied = 0;
       var lastChatListSignature = '';
 
       // -------------------------------------------------------------
@@ -1701,7 +1705,16 @@
         syncMobileComposer();
       }
 
+      function renderMood(mood) {
+        var note = document.getElementById('reply-mood');
+        var text = mood ? 'Nhận xét riêng: ' + mood.guess + ' · Độ tin cậy ' + mood.confidence : '';
+        if (mood && mood.signals) text += ' · Dấu hiệu: ' + mood.signals;
+        if (note.textContent !== text) note.textContent = text;
+        note.classList.toggle('hidden', !text);
+      }
+
       function clearChatReader() {
+        renderMood(null);
         cardDraftRefs=[];mobileSource=null;mobileComposer.value='';sizeMobileDraft();
         activeChatView.classList.remove('pick-tools');mobileTools.setAttribute('aria-expanded','false');
         activeChatView.classList.remove('chat-info-open');
@@ -1730,12 +1743,16 @@
       function fetchChatDetails(chatId, expectedSeq, preserveDrafts, acceptSingleRewrite) {
         if (isThreadsInbox && Date.now() < threadsRetryUntil) return Promise.resolve();
         var requestEpoch = replyRequestEpoch;
+        var snapshotRequest = ++chatSnapshotRequest;
+        function obsolete() {
+          return expectedSeq !== chatRequestSeq || activeChatId !== chatId ||
+            requestEpoch !== replyRequestEpoch || snapshotRequest < chatSnapshotApplied;
+        }
         return apiFetch('/api/chat/' + chatId)
           .then(function (chatData) {
-            // Ignore responses from a chat that is no longer selected.
-            if (expectedSeq !== chatRequestSeq || activeChatId !== chatId || requestEpoch !== replyRequestEpoch) {
-              return;
-            }
+            if (obsolete()) return;
+            if (singleRewrite && singleRewrite.chatId === chatId && !acceptSingleRewrite && chatData.version === singleRewrite.version) return;
+            chatSnapshotApplied = snapshotRequest;
 
             // Update status badge
             var status = chatData.status || 'Sẵn sàng';
@@ -1750,7 +1767,7 @@
             // Check if suggestions changed or version updated
             var replies = Array.isArray(chatData.replies) ? chatData.replies : [];
             var newSignature = replies.join('###__###');
-            if (singleRewrite && singleRewrite.chatId === chatId && !acceptSingleRewrite && chatData.version === singleRewrite.version) return;
+            renderMood(chatData.mood);
 
             var hasOldDraft = replyTextareas.some(function (textarea) { return textarea.value.trim(); });
             var draftStatus = document.getElementById('draft-status');
@@ -1775,7 +1792,7 @@
             return chatData;
           })
           .catch(function (err) {
-            if (expectedSeq !== chatRequestSeq || activeChatId !== chatId) return;
+            if (obsolete()) return;
             if (isThreadsInbox && err.status === 429) {
               threadsRateLimited = true;
               threadsRetryUntil = Date.now() + (err.retryAfter || 300) * 1000;
@@ -1783,6 +1800,7 @@
               updateChatWarningState();
               return;
             }
+            renderMood(null);
             activeChatStatusBadge.textContent = 'Lỗi tải dữ liệu';
             showToast('Lỗi nạp tin nhắn: ' + err.message, 'error');
           });
