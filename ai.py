@@ -1,6 +1,9 @@
 import json
 import urllib.request
-from core import build_prompt, parse_replies, valid_endpoint
+from core import build_memory_prompt, build_prompt, parse_memory, parse_replies, valid_endpoint
+
+MAX_REQUEST_BYTES = 256 * 1024
+MAX_RESPONSE_BYTES = 128 * 1024
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -27,18 +30,31 @@ def request_models(base, key):
 
 def request_replies(config, messages, previous=None, followup=False, public_comment=False, personalization=None):
     base, model, key, enabled, style = config
-    if not enabled or not valid_endpoint(base) or not model.strip():
-        raise ValueError('Cần bật AI và nhập endpoint/model hợp lệ')
-    body = json.dumps({'model': model, 'messages': build_prompt(messages, style, previous, followup=followup, public_comment=public_comment, personalization=personalization),
-                       'temperature': 0.7, 'max_tokens': 2000}).encode('utf-8')
+    if not enabled:
+        raise ValueError('Cần bật AI')
+    prompt = build_prompt(messages, style, previous, followup=followup, public_comment=public_comment, personalization=personalization)
+    return parse_replies(request_completion(base, model, key, prompt, temperature=0.7))
+
+
+def request_contact_memory(base, model, key, messages, profile):
+    return parse_memory(request_completion(base, model, key, build_memory_prompt(messages, profile), temperature=0.2))
+
+
+def request_completion(base, model, key, messages, temperature):
+    if not valid_endpoint(base) or not model.strip():
+        raise ValueError('Cần endpoint/model hợp lệ')
+    body = json.dumps({'model': model, 'messages': messages, 'temperature': temperature, 'max_tokens': 2000},
+                      ensure_ascii=False).encode('utf-8')
+    if len(body) > MAX_REQUEST_BYTES:
+        raise ValueError('Ngữ cảnh AI quá lớn')
     req = urllib.request.Request(base.rstrip('/') + '/chat/completions', data=body,
         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     with opener.open(req, timeout=40) as response:
-        raw = response.read(131073)
-    if len(raw) > 131072:
+        raw = response.read(MAX_RESPONSE_BYTES + 1)
+    if len(raw) > MAX_RESPONSE_BYTES:
         raise ValueError('Phản hồi AI quá lớn')
     choice = json.loads(raw)['choices'][0]
     if choice.get('finish_reason') != 'stop':
         raise ValueError('AI chưa hoàn tất câu trả lời; thử tạo lại')
-    return parse_replies(choice['message']['content'])
+    return choice['message']['content']

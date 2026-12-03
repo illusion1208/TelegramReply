@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import hashlib
+import hmac
 import sqlite3
 import secrets
 import time
@@ -20,8 +21,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from telethon import TelegramClient, events
 from telethon.errors import FloodWaitError
 
-from ai import request_models, request_replies
-from core import STYLES
+from ai import request_contact_memory, request_models, request_replies
+from core import CONTEXT_LIMIT, HUMAN_SOURCES, STYLE_LIMIT, STYLE_MAX_CHARS, STYLE_SCAN_LIMIT, STYLES
 
 
 class ManualRequest(BaseModel):
@@ -83,6 +84,7 @@ class SendRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     version: int = Field(ge=0)
     reply_index: int | None = Field(default=None, ge=0, le=2)
+    draft_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}:[0-9a-f]{64}$")
     request_id: str = Field(pattern=r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 
     @field_validator('text')
@@ -155,9 +157,14 @@ class Engine:
         self.settings_revision = 0
         self.send_lock = asyncio.Lock()
         self.sending = set()
+        self.style_cache = {}
+        self.draft_key = secrets.token_bytes(32)
         self.send_db = self.data_dir / 'send.sqlite'
         with closing(sqlite3.connect(self.send_db)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS sends (request_id TEXT PRIMARY KEY, chat_id INTEGER, text_hash TEXT, message_id INTEGER)')
+            # Keep the existing sends schema readable and writable by the previous release.
+            db.execute('CREATE TABLE IF NOT EXISTS send_sources (request_id TEXT PRIMARY KEY, source TEXT NOT NULL)')
+            db.execute('CREATE INDEX IF NOT EXISTS sends_chat_receipt ON sends(chat_id,message_id)')
             db.execute('CREATE TABLE IF NOT EXISTS auto_seen (chat_id INTEGER PRIMARY KEY, message_id INTEGER)')
             db.execute('CREATE TABLE IF NOT EXISTS auto_attempts (request_id TEXT PRIMARY KEY, chat_id INTEGER, created REAL)')
             db.execute('CREATE TABLE IF NOT EXISTS idle_suggestions '
@@ -223,6 +230,117 @@ class Engine:
         return {'profile': json.loads(row[0]) if row else ContactProfile().model_dump(),
                 'examples': [{'id': r[0], 'original': r[1], 'edited': r[2]} for r in examples]}
 
+    def draft_reference(self, chat_id, index, digest):
+        data = f'{chat_id}:{index}:{digest}'.encode()
+        return digest + ':' + hmac.new(self.draft_key, data, 'sha256').hexdigest()
+
+    @staticmethod
+    def draft_digest(text):
+        return hashlib.sha256(text.strip().encode('utf-8')).hexdigest()
+
+    def draft_refs(self, chat_id, originals):
+        return [self.draft_reference(chat_id, i, self.draft_digest(text)) if text else None
+                for i, text in enumerate(originals)]
+
+    def mark_send_sources(self, chat_id, messages):
+        outgoing = [m for m in messages if m['out']]
+        if not outgoing:
+            return
+        ids = [m['id'] for m in outgoing]
+        placeholders = ','.join('?' for _ in ids)
+        with closing(sqlite3.connect(self.send_db)) as db:
+            rows = db.execute(
+                'SELECT s.message_id,s.text_hash,CASE WHEN a.request_id IS NOT NULL THEN ? '
+                'ELSE COALESCE(p.source,?) END FROM sends s '
+                'LEFT JOIN send_sources p ON p.request_id=s.request_id '
+                'LEFT JOIN auto_attempts a ON a.request_id=s.request_id AND a.chat_id=s.chat_id '
+                f'WHERE s.chat_id=? AND (s.message_id IS NULL OR s.message_id IN ({placeholders}))',
+                ('auto', 'unknown', chat_id, *ids)).fetchall()
+        by_id, pending = {}, set()
+        for mid, digest, source in rows:
+            if mid is None:
+                pending.add(digest)
+            elif mid not in by_id or source not in HUMAN_SOURCES:
+                by_id[mid] = source
+        for m in outgoing:
+            m['source'] = by_id.get(m['id']) or (
+                'unknown' if hashlib.sha256(m['text'].encode('utf-8')).hexdigest() in pending else 'external')
+
+    @staticmethod
+    def message_context(m):
+        raw = m.raw_text
+        media = getattr(m, 'media', None)
+        return {'id': m.id, 'out': bool(m.out),
+                'text': raw[:8000] if raw else getattr(m, 'display_text', None) or '[Tin nhắn ảnh, âm thanh hoặc nội dung khác]',
+                **({'is_text': False} if not raw else {}),
+                **({'has_media': True} if media else {}),
+                **({'media': media} if isinstance(media, dict) else {}),
+                **({'date': m.date.isoformat()} if getattr(m, 'date', None) else {})}
+
+    async def style_history(self, chat_id):
+        if not isinstance(self.client, TelegramClient):
+            return []
+        return [self.message_context(m) async for m in
+                self.client.iter_messages(chat_id, limit=STYLE_SCAN_LIMIT, from_user='me') if m.out]
+
+    async def style_samples(self, chat_id, learn_edits=True):
+        recent = self.chat_state(chat_id)['messages']
+        cached = self.style_cache.get(chat_id)
+        if not cached or time.monotonic() >= cached[0]:
+            try:
+                older = await asyncio.wait_for(self.style_history(chat_id), timeout=5)
+            except Exception:
+                older = []
+                ttl = 30
+            else:
+                ttl = 600
+            cached = (time.monotonic() + ttl, older)
+            self.style_cache[chat_id] = cached
+        recent_ids = {m['id'] for m in recent}
+        candidates = [m.copy() for m in reversed(recent) if m['out']]
+        candidates.extend(m.copy() for m in cached[1] if m['id'] not in recent_ids)
+        self.mark_send_sources(chat_id, candidates)
+        allowed = HUMAN_SOURCES if learn_edits else HUMAN_SOURCES - {'edited'}
+        samples = [m['text'].strip() for m in candidates if m['source'] in allowed
+                   and m.get('is_text', True) and not m.get('has_media') and not m.get('media')
+                   and 0 < len(m['text'].strip()) <= STYLE_MAX_CHARS][:STYLE_LIMIT]
+        return samples[::-1]
+
+    async def propose_contact(self, chat_id):
+        if not self.connected:
+            raise HTTPException(409, 'Kết nối hộp thư để đề xuất bộ nhớ')
+        try:
+            await self.refresh(chat_id)
+        except Exception:
+            raise HTTPException(503, 'Chưa tải được hội thoại để đề xuất bộ nhớ')
+        state = self.chat_state(chat_id)
+        if not state['messages'] or chat_id in self.hidden_chats:
+            raise HTTPException(409, 'Chưa có tin nhắn để đề xuất bộ nhớ')
+        config = self.config.model_dump()
+        revision, messages = state['version'], state['messages'].copy()
+        profile = self.contact_context(chat_id)['profile']
+        async with self.semaphore:
+            for model in dict.fromkeys(filter(None, (config['model'], config['backup_model']))):
+                if revision != state['version'] or config != self.config.model_dump():
+                    break
+                now = time.monotonic()
+                while self.calls and now - self.calls[0] >= 3600:
+                    self.calls.popleft()
+                if len(self.calls) >= 120:
+                    raise HTTPException(429, 'Đã đạt giới hạn AI/giờ')
+                self.calls.append(now)
+                try:
+                    result = await asyncio.to_thread(request_contact_memory, self.proxy_url, model,
+                                                     self.proxy_key, messages, profile)
+                except Exception:
+                    continue
+                if revision == state['version'] and config == self.config.model_dump():
+                    return result
+                break
+        if revision != state['version'] or config != self.config.model_dump():
+            raise HTTPException(409, 'Hội thoại hoặc cấu hình vừa đổi; hãy đề xuất lại')
+        raise HTTPException(502, 'AI chưa tạo được đề xuất bộ nhớ')
+
     async def update_contact(self, chat_id, profile=None, example_id=None, reset=False):
         async with self.send_lock:
             with closing(sqlite3.connect(self.send_db)) as db, db:
@@ -252,6 +370,7 @@ class Engine:
             with closing(sqlite3.connect(self.send_db)) as db, db:
                 db.execute('INSERT OR IGNORE INTO hidden_chats VALUES (?)', (chat_id,))
             self.hidden_chats.add(chat_id)
+            self.style_cache.pop(chat_id, None)
             self.settings_revision += 1
             config = self.config.model_copy(deep=True)
             config.watched = [cid for cid in config.watched if cid != chat_id]
@@ -359,15 +478,11 @@ class Engine:
                 return None
             state = self.chat_state(chat_id)
             revision = state['version']
-            result = await asyncio.wait_for(self.client.get_messages(chat_id, limit=20), 20)
+            result = await asyncio.wait_for(self.client.get_messages(chat_id, limit=CONTEXT_LIMIT), 20)
             if revision != state['version']:
                 return None
-            messages = [{'id': m.id, 'out': bool(m.out),
-                         'text': m.raw_text[:8000] if m.raw_text else getattr(m, 'display_text', None) or '[Tin nhắn ảnh, âm thanh hoặc nội dung khác]',
-                         **({'is_text': False} if not m.raw_text else {}),
-                         **({'media': m.media} if isinstance(getattr(m, 'media', None), dict) else {}),
-                         **({'date': m.date.isoformat()} if getattr(m, 'date', None) else {})}
-                        for m in reversed(result)]
+            messages = [self.message_context(m) for m in reversed(result)]
+            self.mark_send_sources(chat_id, messages)
             changed = messages != state['messages']
             self.record_activity(chat_id, messages, getattr(result[0], 'date', None) if result else None)
             if changed:
@@ -380,6 +495,7 @@ class Engine:
                     saved = db.execute('SELECT drafts FROM idle_suggestions WHERE chat_id=? AND suggested=1', (chat_id,)).fetchone()
                 if saved and saved[0]:
                     state['replies'] = json.loads(saved[0])
+                    state['source_replies'] = state['replies'].copy()
                     state['reply_kind'] = 'followup'
                     state['status'] = 'Gợi chuyện sau 24 giờ · chờ anh duyệt gửi'
             if not state['replies'] and (changed or state['status'] == 'Chưa tải hội thoại'):
@@ -396,9 +512,16 @@ class Engine:
             self.chat_activity[chat_id] = max(self.chat_activity.get(chat_id,0), activity_at)
         with closing(sqlite3.connect(self.send_db)) as db, db:
             old = db.execute('SELECT fingerprint FROM idle_suggestions WHERE chat_id=?', (chat_id,)).fetchone()
-            if not old or old[0] != fingerprint:
-                db.execute('INSERT OR REPLACE INTO idle_suggestions VALUES (?, ?, ?, 0, NULL)',
-                           (chat_id, fingerprint, activity_at))
+            if old and old[0] == fingerprint:
+                return
+            # An existing idle draft was keyed on the old 20-message window without provenance.
+            if old:
+                legacy = [{k: v for k, v in m.items() if k not in ('source', 'has_media')} for m in messages[-20:]]
+                if old[0] == hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest():
+                    db.execute('UPDATE idle_suggestions SET fingerprint=? WHERE chat_id=?', (fingerprint, chat_id))
+                    return
+            db.execute('INSERT OR REPLACE INTO idle_suggestions VALUES (?, ?, ?, 0, NULL)',
+                       (chat_id, fingerprint, activity_at))
 
     def idle_context(self, chat_id, now=None):
         with closing(sqlite3.connect(self.send_db)) as db:
@@ -482,7 +605,7 @@ class Engine:
         if not state['messages']:
             return
         revision = state['version']
-        source_drafts = (state.get('source_replies') or state['replies']).copy()
+        source_drafts = state.get('source_replies', []).copy()
         config = self.config.model_dump()
         choice = manual.model_dump() if manual else config
         state['status'] = 'Đang chờ lượt AI…'
@@ -505,6 +628,8 @@ class Engine:
                     raise HTTPException(429, 'Đã đạt 120 lượt AI/giờ. Vui lòng thử lại sau.')
                 return False
             state['status'] = 'Đang tạo gợi ý…'
+            profile = self.contact_context(chat_id)['profile']
+            samples = await self.style_samples(chat_id, profile['learn_edits'])
             candidates = [choice['model']] + ([choice['backup_model']] if choice.get('backup_model') else [])
             for index, selected in enumerate(candidates):
                 if revision != state['version'] or config != self.config.model_dump():
@@ -521,9 +646,9 @@ class Engine:
                 self.last_call[chat_id] = time.monotonic()
                 try:
                     extra = {'followup': True} if followup else {}
-                    contact = self.contact_context(chat_id)
-                    if choice.get('intent') or contact['examples'] or any(v for k,v in contact['profile'].items() if k != 'learn_edits') or action or followup:
-                        extra['personalization'] = {**contact, 'intent': choice.get('intent', ''), 'action': action, 'reply_index': reply_index, 'now': datetime.now(timezone.utc).isoformat()}
+                    extra['personalization'] = {'profile': profile, 'style_samples': samples,
+                                                'intent': choice.get('intent', ''), 'action': action,
+                                                'reply_index': reply_index, 'now': datetime.now(timezone.utc).isoformat()}
                     if getattr(self,'targets',{}).get(chat_id,{}).get('type') == 'public_post':
                         extra['public_comment'] = True
                     replies = await asyncio.to_thread(request_replies,
@@ -540,7 +665,7 @@ class Engine:
             if revision == state['version'] and config == self.config.model_dump():
                 self.retry_chats.pop(chat_id, None)
                 if reply_index is not None:
-                    sources = source_drafts if len(source_drafts) == 3 else previous.copy()
+                    sources = source_drafts if len(source_drafts) == 3 else ['', '', '']
                     sources[reply_index] = replies[reply_index]
                     state['source_replies'] = sources
                     drafts = previous.copy()
@@ -627,20 +752,40 @@ class Engine:
                 raise HTTPException(409, 'Hội thoại có thay đổi. Kiểm tra tin mới và gợi ý trước khi gửi.')
             if automatic and (not self.config.enabled or chat_id not in self.config.auto_chats):
                 raise HTTPException(409, 'Tự chat đã tắt; chưa gửi')
+            state = self.chat_state(chat_id)
+            originals = state.get('source_replies', [])
+            index = request.reply_index
+            original = originals[index] if index is not None and index < len(originals) else ''
+            ref_ok = request.draft_ref is not None and index is not None and hmac.compare_digest(
+                request.draft_ref, self.draft_reference(chat_id, index, request.draft_ref.split(':')[0]))
+            original_hash = self.draft_digest(original) if original else ''
+            draft_hash = request.draft_ref.split(':')[0] if ref_ok else ''
+            current_draft = bool(original) and (request.draft_ref is None or original_hash == draft_hash)
+            if automatic:
+                source = 'auto'
+            elif draft_hash == self.draft_digest(request.text) or any(
+                text and text.strip() == request.text.strip() for text in originals
+            ):
+                source = 'suggestion'
+            elif ref_ok or current_draft:
+                source = 'edited'
+            elif index is not None or request.draft_ref is not None:
+                source = 'unknown'  # A retained draft from a previous server process.
+            else:
+                source = 'typed'
             with closing(sqlite3.connect(self.send_db)) as db, db:
-                db.execute('INSERT INTO sends VALUES (?, ?, ?, NULL)', (request.request_id, chat_id, digest))
-            learning_original = ''
-            before_messages = self.chat_state(chat_id)['messages'].copy()
+                db.execute('INSERT INTO sends(request_id,chat_id,text_hash,message_id) VALUES (?,?,?,NULL)',
+                           (request.request_id, chat_id, digest))
+                db.execute('INSERT INTO send_sources(request_id,source) VALUES (?,?)', (request.request_id, source))
+            before_messages = state['messages'].copy()
             before_config = self.config.model_dump()
-            remaining_drafts = self.chat_state(chat_id)['replies'].copy()
-            remaining_sources = (self.chat_state(chat_id).get('source_replies') or remaining_drafts).copy()
-            for values in (remaining_drafts, remaining_sources):
-                if request.reply_index is not None and request.reply_index < len(values):
-                    values[request.reply_index] = ''
-            learning_enabled = not automatic and self.contact_context(chat_id)['profile']['learn_edits']
-            drafts = self.chat_state(chat_id).get('source_replies') or self.chat_state(chat_id)['replies']
-            if learning_enabled and request.reply_index is not None and request.reply_index < len(drafts):
-                learning_original = drafts[request.reply_index]
+            remaining_drafts = state['replies'].copy()
+            remaining_sources = originals.copy()
+            if current_draft and index is not None:
+                for values in (remaining_drafts, remaining_sources):
+                    if index < len(values):
+                        values[index] = ''
+            learning_original = original if source == 'edited' and current_draft and self.contact_context(chat_id)['profile']['learn_edits'] else ''
             self.sending.add(chat_id)
             self.invalidate(chat_id)
             self.pending.discard(chat_id)
@@ -652,6 +797,7 @@ class Engine:
                     db.execute('UPDATE sends SET message_id=? WHERE request_id=?', (sent.id, request.request_id))
             except SendNotAttempted:
                 with closing(sqlite3.connect(self.send_db)) as db, db:
+                    db.execute('DELETE FROM send_sources WHERE request_id=?', (request.request_id,))
                     db.execute('DELETE FROM sends WHERE request_id=? AND message_id IS NULL', (request.request_id,))
                 raise
             except Exception:
@@ -672,11 +818,11 @@ class Engine:
             state = self.chat_state(chat_id)
             messages = state['messages']
             # Retain other cards only after observing this confirmed send with no other context change.
-            if (not automatic and request.reply_index is not None and remaining_drafts and self.config.model_dump() == before_config
+            if (not automatic and current_draft and request.reply_index is not None and remaining_drafts and self.config.model_dump() == before_config
                     and messages and messages[-1]['out'] and messages[-1]['id'] == sent.id
                     and messages[-1]['text'] == request.text
-                    and len(messages) == min(20, len(before_messages) + 1)
-                    and messages[:-1] == before_messages[-19:]):
+                    and len(messages) == min(CONTEXT_LIMIT, len(before_messages) + 1)
+                    and messages[:-1] == before_messages[-(CONTEXT_LIMIT - 1):]):
                 state['replies'] = remaining_drafts
                 state['source_replies'] = remaining_sources
             self.chat_state(chat_id)['status'] = 'Đã gửi tin nhắn'
@@ -685,10 +831,12 @@ class Engine:
     async def on_new_message(self, event):
         if not getattr(event, 'out', False):
             self.incoming_notification(event.chat_id, getattr(event, 'id', 0))
-        await self.on_message(event)
+        await self.on_message(event, edited=False)
 
-    async def on_message(self, event):
+    async def on_message(self, event, edited=True):
         chat_id = event.chat_id
+        if edited and getattr(event, 'out', False):
+            self.style_cache.pop(chat_id, None)
         message_date = getattr(getattr(event, 'message', None), 'date', None)
         if message_date is not None:
             self.chat_activity[chat_id] = max(self.chat_activity.get(chat_id,0), message_date.timestamp())
@@ -701,6 +849,7 @@ class Engine:
         for chat_id, state in list(self.states.items()):
             if event.chat_id == chat_id or (event.chat_id is None and
                     any(m['id'] in event.deleted_ids for m in state['messages'])):
+                self.style_cache.pop(chat_id, None)
                 self.invalidate(chat_id)
                 self.schedule(chat_id)
 
@@ -978,7 +1127,8 @@ def create_app(engine, token=None, start_engine=True, threads_engine=None, threa
             snapshot = engine.chat_state(chat_id)
             notification = engine.notification(chat_id)
             notification['unread_through'] = min(notification['unread_through'], max((m['id'] for m in snapshot['messages']), default=0))
-            return {**snapshot, **notification}
+            return {**snapshot, **notification,
+                    'draft_refs': engine.draft_refs(chat_id, snapshot.get('source_replies', []))}
         except HTTPException:
             raise
         except Exception:
@@ -1047,6 +1197,11 @@ def create_app(engine, token=None, start_engine=True, threads_engine=None, threa
     async def get_contact(chat_id: int):
         check_chat(chat_id)
         return engine.contact_context(chat_id)
+
+    @app.post('/api/chat/{chat_id}/contact/propose')
+    async def propose_contact(chat_id: int):
+        check_chat(chat_id)
+        return await engine.propose_contact(chat_id)
 
     @app.put('/api/chat/{chat_id}/contact')
     async def save_contact(chat_id: int, profile: ContactProfile):

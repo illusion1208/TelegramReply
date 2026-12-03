@@ -13,6 +13,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener, ProxyHandler
 
 from fastapi import HTTPException
+from core import CONTEXT_LIMIT, STYLE_MAX_CHARS, STYLE_SCAN_LIMIT
 from server import Engine, SendNotAttempted
 
 
@@ -73,7 +74,7 @@ class ZaloClient:
         # The independent bridge owns the persistent Zalo connection.
         pass
 
-    async def get_messages(self, chat_id, limit=20):
+    async def get_messages(self, chat_id, limit=CONTEXT_LIMIT):
         await self.engine.sync()
         with closing(sqlite3.connect(self.engine.send_db)) as db:
             rows = db.execute('SELECT id, outgoing, text, is_text, timestamp_ms, media FROM zalo_messages '
@@ -123,6 +124,15 @@ class ZaloEngine(Engine):
             self.chats = dict(db.execute('SELECT id,name FROM zalo_chats'))
             self.chat_activity = {cid: stamp/1000 for cid,stamp in db.execute('SELECT chat_id,MAX(timestamp_ms) FROM zalo_messages GROUP BY chat_id') if stamp}
 
+    async def style_history(self, chat_id):
+        with closing(sqlite3.connect(self.send_db)) as db:
+            rows = db.execute(
+                "SELECT id,text FROM zalo_messages WHERE chat_id=? AND outgoing=1 AND deleted=0 "
+                "AND is_text=1 AND media='' AND length(trim(text)) BETWEEN 1 AND ? "
+                "ORDER BY COALESCE(timestamp_ms,0) DESC,id DESC LIMIT ?",
+                (chat_id, STYLE_MAX_CHARS, STYLE_SCAN_LIMIT)).fetchall()
+        return [{'id': mid, 'out': True, 'text': text} for mid, text in rows]
+
     def external_chat(self, chat_id):
         with closing(sqlite3.connect(self.send_db)) as db:
             row = db.execute('SELECT external_id FROM zalo_chats WHERE id=?', (chat_id,)).fetchone()
@@ -167,6 +177,8 @@ class ZaloEngine(Engine):
             row = db.execute('SELECT id FROM zalo_messages WHERE chat_id=? AND external_id=?', (chat_id, external)).fetchone()
             if not message['out'] and message.get('source') == 'live' and chat_id not in self.hidden_chats:
                 db.execute('INSERT OR IGNORE INTO unread_messages SELECT ?,? WHERE ? > COALESCE((SELECT through_id FROM chat_reads WHERE chat_id=?),0)', (chat_id,row[0],row[0],chat_id))
+        if message['out']:
+            self.style_cache.pop(chat_id, None)
         if stamp is not None:
             self.chat_activity[chat_id] = max(self.chat_activity.get(chat_id,0), stamp/1000)
         return row[0], prior is None

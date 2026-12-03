@@ -552,7 +552,7 @@
                 <label class="contact-wide">Chuyện đang dang dở<textarea id="contact-open_topics" rows="2" maxlength="1500" placeholder="Ví dụ: đang chuẩn bị phỏng vấn; hỏi thăm khi phù hợp"></textarea></label>
               </div>
               <label><input type="checkbox" id="contact-learn_edits"> Học cách nói từ gợi ý anh sửa rồi gửi thành công</label>
-              <div class="contact-actions"><button type="button" id="contact-save" class="btn-secondary">Lưu bộ nhớ</button><button type="button" id="contact-reset" class="btn-secondary">Đặt lại bộ nhớ &amp; mẫu đã học</button></div>
+              <div class="contact-actions"><button type="button" id="contact-propose" class="btn-secondary">AI đề xuất ghi chú</button><button type="button" id="contact-save" class="btn-secondary">Lưu bộ nhớ</button><button type="button" id="contact-reset" class="btn-secondary">Đặt lại bộ nhớ &amp; lịch sử sửa</button></div>
             </fieldset>
             <p id="contact-status" role="status" aria-live="polite"></p>
             <div id="contact-examples" aria-label="Các mẫu đã học"></div>
@@ -892,6 +892,7 @@
       var mobilePicks = document.getElementById('phone-picks');
       var mobileTools = document.getElementById('phone-pick-tools');
       var mobileSource = null;
+      var cardDraftRefs = [];
       var mobileRows = replyTextareas.map(function (field, i) {
         var button = document.createElement('button');button.type='button';button.className='pick-row';
         var label=document.createElement('small');label.textContent=['Tiếp nối','Góc khác','Sáng tạo'][i];
@@ -910,7 +911,7 @@
         if(mobileComposer.value.trim() && mobileComposer.value!==value && mobileComposer.value!==mobileSource?.text &&
            !window.confirm('Thay nội dung anh đang soạn bằng gợi ý này?')) return;
         mobileComposer.value=value;
-        mobileSource={index:index,text:value,version:lastChatVersion,signature:lastRepliesSignature};
+        mobileSource={index:index,text:value,version:lastChatVersion,signature:lastRepliesSignature,ref:cardDraftRefs[index]};
         sizeMobileDraft();updateChatWarningState();
       }
       function mobileSourceIndex() {
@@ -1543,6 +1544,9 @@
       var contactLoaded = false;
       var contactDirty = false;
       var contactEpoch = 0;
+      var contactProposal = null;
+      var contactProposeButton = document.getElementById('contact-propose');
+      var contactStatus = document.getElementById('contact-status');
       function renderContact(data) {
         contactDirty = false;
         contactKeys.forEach(function (key) { document.getElementById('contact-' + key).value = data.profile[key] || ''; });
@@ -1551,7 +1555,7 @@
         (data.examples || []).forEach(function (example) {
           var row = document.createElement('div'); row.className = 'learned-example';
           var text = document.createElement('div'); text.textContent = 'AI: ' + example.original + '\nAnh đã sửa: ' + example.edited;
-          var button = document.createElement('button'); button.type = 'button'; button.className = 'btn-copy'; button.textContent = 'Xóa mẫu';
+          var button = document.createElement('button'); button.type = 'button'; button.className = 'btn-copy'; button.textContent = 'Xóa khỏi lịch sử';
           button.addEventListener('click', function () { mutateContact('DELETE', '/examples/' + example.id); });
           row.appendChild(text); row.appendChild(button); list.appendChild(row);
         });
@@ -1563,7 +1567,7 @@
           if (activeChatId !== id || chatRequestSeq !== seq || epoch !== contactEpoch) return;
           renderContact(data); contactLoaded = true;
           document.getElementById('contact-fields').disabled = false;
-          document.getElementById('contact-status').textContent = 'Đã tải · ' + data.examples.length + '/12 mẫu đã học';
+          document.getElementById('contact-status').textContent = 'Đã tải · ' + data.examples.length + '/12 gợi ý từng sửa';
         }).catch(function (err) {
           if (activeChatId === id && chatRequestSeq === seq && epoch === contactEpoch) document.getElementById('contact-status').textContent = 'Chưa tải được bộ nhớ: ' + err.message + '. Chọn lại hội thoại để thử lại.';
         });
@@ -1583,7 +1587,32 @@
           if (activeChatId === id && chatRequestSeq === seq && epoch === contactEpoch) { contactLoaded = true; document.getElementById('contact-fields').disabled = false; }
         });
       }
-      document.getElementById('contact-fields').addEventListener('input', function () { contactDirty = true; contactEpoch++; });
+      contactProposeButton.addEventListener('click', function () {
+        if (!contactLoaded || activeChatId === null || contactProposal !== null) return;
+        if (contactDirty && !window.confirm('Thay các ghi chú chưa lưu bằng đề xuất mới của AI?')) return;
+        var id = activeChatId, seq = chatRequestSeq, epoch = ++contactEpoch;
+        contactProposal = epoch;
+        contactProposeButton.disabled = true;
+        contactStatus.textContent = 'AI đang đọc hội thoại để đề xuất ghi chú…';
+        function current() { return activeChatId === id && chatRequestSeq === seq && epoch === contactEpoch; }
+        apiFetch('/api/chat/' + id + '/contact/propose', {method:'POST'}).then(function (data) {
+          if (!current()) return;
+          ['facts', 'open_topics'].forEach(function (key) { document.getElementById('contact-' + key).value = data[key]; });
+          contactDirty = true;
+          contactStatus.textContent = 'Đây là đề xuất chưa lưu. Anh có thể sửa rồi bấm Lưu bộ nhớ.';
+        }).catch(function (err) {
+          if (current()) contactStatus.textContent = 'Chưa đề xuất được: ' + err.message;
+        }).finally(function () {
+          if (contactProposal !== epoch) return;
+          contactProposal = null;
+          contactProposeButton.disabled = false;
+        });
+      });
+      document.getElementById('contact-fields').addEventListener('input', function () {
+        if (contactProposal === contactEpoch) contactStatus.textContent = 'Đang giữ nội dung anh sửa. Bấm lại để lấy đề xuất mới.';
+        contactDirty = true;
+        contactEpoch++;
+      });
       document.getElementById('contact-save').addEventListener('click', function () {
         var profile = {}; contactKeys.forEach(function (key) { profile[key] = document.getElementById('contact-' + key).value.trim(); });
         profile.learn_edits = document.getElementById('contact-learn_edits').checked;
@@ -1673,11 +1702,13 @@
       }
 
       function clearChatReader() {
-        mobileSource=null;mobileComposer.value='';sizeMobileDraft();
+        cardDraftRefs=[];mobileSource=null;mobileComposer.value='';sizeMobileDraft();
         activeChatView.classList.remove('pick-tools');mobileTools.setAttribute('aria-expanded','false');
         activeChatView.classList.remove('chat-info-open');
         document.getElementById('phone-chat-info').setAttribute('aria-expanded','false');
         document.getElementById('contact-panel').open=false;
+        contactProposal = null;
+        contactProposeButton.disabled = false;
         latestContextVersion = null;
         document.getElementById('draft-status').classList.add('hidden');
         document.getElementById('reply-intent').value = '';
@@ -1734,6 +1765,7 @@
               replyTextarea2.value = replies[1] || '';
               replyTextarea3.value = replies[2] || '';
               if (drafts) replyTextareas.forEach(function (textarea, index) { textarea.value = drafts[index]; });
+              else cardDraftRefs = chatData.draft_refs || [];
 
               lastChatVersion = replies.length ? chatData.version : null;
               lastRepliesSignature = newSignature;
@@ -1911,7 +1943,7 @@
                   latestContextVersion!==version || mobileSource!==source || mobileComposer.value!==original ||
                   sendPending || !data.replies?.[index] || replyTextareas[index].value!==data.replies[index]) return;
               mobileComposer.value=data.replies[index];
-              mobileSource={index:index,text:mobileComposer.value,version:version,signature:lastRepliesSignature};
+              mobileSource={index:index,text:mobileComposer.value,version:version,signature:lastRepliesSignature,ref:cardDraftRefs[index]};
               sizeMobileDraft();
             });
           })
@@ -1923,6 +1955,9 @@
         var version = latestContextVersion;
         if (!sendSupported || sendPending || !telegramConnected || activeChatId === null || version == null) return;
         var field = composer || replyTextareas[index];
+        // The composer can keep a stale AI draft after a poll or a per-card rewrite.
+        var draftRef = (composer ? mobileSource?.ref : cardDraftRefs[index]) || null;
+        var sourceIndex = draftRef ? (composer ? mobileSource.index : index) : null;
         var text = field.value;
         if (!text.trim()) { showToast('Nội dung tin nhắn đang trống.', 'warning'); return; }
         if (text.length > 2000) { showToast('Tin nhắn vượt quá giới hạn 2000 ký tự.', 'warning'); return; }
@@ -1934,10 +1969,11 @@
         var requestId = requestHex.slice(0, 8) + '-' + requestHex.slice(8, 12) + '-' + requestHex.slice(12, 16) + '-' + requestHex.slice(16, 20) + '-' + requestHex.slice(20);
         sendPending = true;
         updateChatWarningState();
-        apiFetch('/api/chat/' + chatId + '/send', { method: 'POST', body: { text: text, version: version, request_id: requestId, reply_index: index } })
+        apiFetch('/api/chat/' + chatId + '/send', { method: 'POST', body: { text: text, version: version, request_id: requestId, reply_index: sourceIndex, draft_ref: draftRef } })
           .then(function () {
             if (activeChatId !== chatId || chatRequestSeq !== seq) return;
             if (field.value === text) field.value = '';
+            if (!composer || (index !== null && mobileSourceIndex() === index)) cardDraftRefs[index] = null;
             if (composer) {
               if(index!==null && mobileSourceIndex()===index) replyTextareas[index].value='';
               mobileSource=null;sizeMobileDraft();
