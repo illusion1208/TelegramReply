@@ -1,0 +1,1246 @@
+import asyncio
+from collections import deque
+from contextlib import asynccontextmanager, closing
+import json
+import os
+from pathlib import Path
+import hashlib
+import sqlite3
+import secrets
+import time
+from uuid import NAMESPACE_URL, uuid5
+from urllib.parse import urlsplit
+from datetime import datetime, timezone
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, Response, RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from telethon import TelegramClient, events
+from telethon.errors import FloodWaitError
+
+from ai import request_models, request_replies
+from core import STYLES
+
+
+class ManualRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    model: str = Field(default='gemini-3.8-flash', min_length=1, max_length=150)
+    backup_model: str = Field(default='', max_length=150)
+    style: str = 'natural'
+    styles: list[str] = Field(default_factory=list, max_length=6)
+    intent: str = Field(default='', max_length=500)
+
+    @model_validator(mode='after')
+    def validate_choices(self):
+        if self.style not in STYLES or any(s not in STYLES for s in self.styles):
+            raise ValueError('Phong cách không hợp lệ')
+        self.styles = list(dict.fromkeys(self.styles or [self.style]))
+        self.style = self.styles[0]
+        if self.backup_model == self.model:
+            raise ValueError('Model dự phòng phải khác model chính')
+        return self
+
+
+class Settings(ManualRequest):
+    global_ai: bool = False
+    enabled: bool = True
+    watched: list[int] = Field(default_factory=list, max_length=30)
+    auto_chats: list[int] = Field(default_factory=list, max_length=30)
+
+    @model_validator(mode='after')
+    def auto_scope(self):
+        if any(c not in self.watched for c in self.auto_chats):
+            raise ValueError('Chat tự trả lời phải nằm trong danh sách theo dõi')
+        return self
+
+
+class RewriteRequest(ManualRequest):
+    version: int = Field(ge=0)
+    previous: list[str] = Field(min_length=1, max_length=3)
+    reply_index: int | None = Field(default=None, ge=0, le=2)
+    action: Literal['', 'natural', 'shorter', 'direct', 'tease'] = ''
+
+    @model_validator(mode='after')
+    def selected_reply_valid(self):
+        if self.action and self.reply_index is None:
+            raise ValueError('Chỉnh nhanh cần chọn một gợi ý')
+        if self.reply_index is not None and len(self.previous) != 3:
+            raise ValueError('Tạo lại từng ô cần đủ 3 bản nháp hiện tại')
+        return self
+
+    @field_validator('previous')
+    @classmethod
+    def drafts_valid(cls, value):
+        if any(not text.strip() or len(text) > 2000 for text in value):
+            raise ValueError('Mỗi gợi ý cũ cần 1–2000 ký tự')
+        return value
+
+
+class SendRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    text: str = Field(min_length=1, max_length=2000)
+    version: int = Field(ge=0)
+    reply_index: int | None = Field(default=None, ge=0, le=2)
+    request_id: str = Field(pattern=r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+
+    @field_validator('text')
+    @classmethod
+    def text_valid(cls, value):
+        if not value.strip():
+            raise ValueError('Tin nhắn không được để trống')
+        return value
+
+
+class ContactProfile(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    self_pronoun: str = Field(default='', max_length=40)
+    other_pronoun: str = Field(default='', max_length=40)
+    relationship: str = Field(default='', max_length=200)
+    facts: str = Field(default='', max_length=1500)
+    open_topics: str = Field(default='', max_length=1500)
+    learn_edits: bool = True
+
+
+class PhoneSyncRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    days: int = 7
+
+    @field_validator('days')
+    @classmethod
+    def allowed_days(cls, value):
+        if value not in (7, 30, 90):
+            raise ValueError('Chỉ chọn 7, 30 hoặc 90 ngày')
+        return value
+
+
+class SendNotAttempted(HTTPException):
+    """The connector proved rejection happened before any network send."""
+
+
+class Engine:
+    def __init__(self, data_dir, proxy_url, proxy_key, api_id, api_hash):
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.config_path = self.data_dir / 'config.json'
+        self.config = Settings()
+        self.error = ''
+        if self.config_path.exists():
+            try:
+                self.config = Settings.model_validate_json(self.config_path.read_text('utf-8'))
+            except (ValueError, OSError):
+                self.config.enabled = False
+                self.error = 'Cấu hình đã lưu không đọc được. AI đang tắt; hãy lưu lại cấu hình.'
+        self.proxy_url, self.proxy_key = proxy_url, proxy_key
+        self.api_id, self.api_hash = api_id, api_hash
+        self.client = None
+        self.connected = False
+        self.account = ''
+        self.chats = {}
+        self.chat_activity = {}
+        self.models = []
+        self.states = {}
+        self.version_base = secrets.randbits(48)
+        self.jobs = {}
+        self.pending = set()
+        self.locks = {}
+        self.semaphore = asyncio.Semaphore(1)
+        self.calls = deque()
+        self.last_call = {}
+        self.worker = None
+        self.stopping = False
+        self.retry_after = 0
+        self.retry_chats = {}
+        self.settings_revision = 0
+        self.send_lock = asyncio.Lock()
+        self.sending = set()
+        self.send_db = self.data_dir / 'send.sqlite'
+        with closing(sqlite3.connect(self.send_db)) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS sends (request_id TEXT PRIMARY KEY, chat_id INTEGER, text_hash TEXT, message_id INTEGER)')
+            db.execute('CREATE TABLE IF NOT EXISTS auto_seen (chat_id INTEGER PRIMARY KEY, message_id INTEGER)')
+            db.execute('CREATE TABLE IF NOT EXISTS auto_attempts (request_id TEXT PRIMARY KEY, chat_id INTEGER, created REAL)')
+            db.execute('CREATE TABLE IF NOT EXISTS idle_suggestions '
+                       '(chat_id INTEGER PRIMARY KEY, fingerprint TEXT, activity_at REAL, suggested INTEGER DEFAULT 0, drafts TEXT)')
+            self.chat_activity = dict(db.execute('SELECT chat_id,activity_at FROM idle_suggestions'))
+            db.execute('CREATE TABLE IF NOT EXISTS hidden_chats (chat_id INTEGER PRIMARY KEY)')
+            self.hidden_chats = {row[0] for row in db.execute('SELECT chat_id FROM hidden_chats')}
+            db.execute('CREATE TABLE IF NOT EXISTS unread_messages (chat_id INTEGER, message_id INTEGER, PRIMARY KEY(chat_id,message_id))')
+            db.execute('CREATE TABLE IF NOT EXISTS chat_reads (chat_id INTEGER PRIMARY KEY, through_id INTEGER NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS contact_profiles (chat_id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS learned_edits (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, original TEXT NOT NULL, edited TEXT NOT NULL, created REAL NOT NULL)')
+        os.chmod(self.send_db, 0o600)
+
+    def chat_state(self, chat_id):
+        return self.states.setdefault(chat_id, {'id': chat_id, 'version': self.version_base, 'messages': [],
+                                               'replies': [], 'status': 'Chưa tải hội thoại', 'used_model': ''})
+
+    def invalidate(self, chat_id):
+        state = self.chat_state(chat_id)
+        state['version'] += 1
+        state['replies'] = []
+        state['source_replies'] = []
+        state['reply_kind'] = 'reply'
+        state['status'] = 'Ngữ cảnh thay đổi; đang cập nhật'
+
+    def notification(self, chat_id):
+        with closing(sqlite3.connect(self.send_db)) as db:
+            count, through = db.execute('SELECT COUNT(*),COALESCE(MAX(message_id),0) FROM unread_messages WHERE chat_id=?', (chat_id,)).fetchone()
+        return {'unread_count': count, 'unread_through': through}
+
+    def incoming_notification(self, chat_id, message_id):
+        if chat_id not in self.chats or chat_id in self.hidden_chats or type(message_id) is not int or message_id <= 0:
+            return
+        with closing(sqlite3.connect(self.send_db)) as db, db:
+            read = db.execute('SELECT through_id FROM chat_reads WHERE chat_id=?', (chat_id,)).fetchone()
+            if not read or message_id > read[0]:
+                db.execute('INSERT OR IGNORE INTO unread_messages VALUES (?,?)', (chat_id,message_id))
+
+    def mark_read(self, chat_id, through):
+        # Acknowledge only messages actually included in the displayed snapshot.
+        with closing(sqlite3.connect(self.send_db)) as db, db:
+            maximum = db.execute('SELECT COALESCE(MAX(message_id),0) FROM unread_messages WHERE chat_id=?', (chat_id,)).fetchone()[0]
+            through = min(through, maximum)
+            if through > 0:
+                db.execute('INSERT INTO chat_reads VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET through_id=MAX(through_id,excluded.through_id)', (chat_id,through))
+                db.execute('DELETE FROM unread_messages WHERE chat_id=? AND message_id<=?', (chat_id,through))
+        return {'ok': True}
+
+    def public_state(self):
+        with closing(sqlite3.connect(self.send_db)) as db:
+            unread = {cid: {'unread_count': count, 'unread_through': through} for cid,count,through in db.execute('SELECT chat_id,COUNT(*),MAX(message_id) FROM unread_messages GROUP BY chat_id')}
+        return {'connected': self.connected and bool(self.client and self.client.is_connected()),
+                'account': self.account, 'error': self.error,
+                'config': self.config.model_dump(),
+                'hidden_chat_count': len(self.hidden_chats),
+                'chats': [{'id': k, 'name': self.chats[k], **unread.get(k, {'unread_count': 0, 'unread_through': 0})} for k in sorted(self.chats, key=lambda cid: -self.chat_activity.get(cid, 0)) if k not in self.hidden_chats],
+                'proxy_url': self.proxy_url}
+
+    def contact_context(self, chat_id):
+        with closing(sqlite3.connect(self.send_db)) as db:
+            row = db.execute('SELECT data FROM contact_profiles WHERE chat_id=?', (chat_id,)).fetchone()
+            examples = db.execute('SELECT id,original,edited FROM learned_edits WHERE chat_id=? ORDER BY id DESC LIMIT 12', (chat_id,)).fetchall()
+        return {'profile': json.loads(row[0]) if row else ContactProfile().model_dump(),
+                'examples': [{'id': r[0], 'original': r[1], 'edited': r[2]} for r in examples]}
+
+    async def update_contact(self, chat_id, profile=None, example_id=None, reset=False):
+        async with self.send_lock:
+            with closing(sqlite3.connect(self.send_db)) as db, db:
+                if reset:
+                    db.execute('DELETE FROM contact_profiles WHERE chat_id=?', (chat_id,))
+                    db.execute('DELETE FROM learned_edits WHERE chat_id=?', (chat_id,))
+                elif example_id is not None:
+                    db.execute('DELETE FROM learned_edits WHERE chat_id=? AND id=?', (chat_id, example_id))
+                else:
+                    db.execute('INSERT OR REPLACE INTO contact_profiles VALUES (?,?)', (chat_id, profile.model_dump_json()))
+                db.execute('UPDATE idle_suggestions SET suggested=0,drafts=NULL WHERE chat_id=?', (chat_id,))
+            self.invalidate(chat_id)
+            self.schedule(chat_id)
+            return self.contact_context(chat_id)
+
+    def learn_edit(self, chat_id, original, edited):
+        if not original or original.strip() == edited.strip():
+            return
+        with closing(sqlite3.connect(self.send_db)) as db, db:
+            db.execute('INSERT INTO learned_edits(chat_id,original,edited,created) VALUES (?,?,?,?)', (chat_id, original, edited, time.time()))
+            db.execute('DELETE FROM learned_edits WHERE chat_id=? AND id NOT IN (SELECT id FROM learned_edits WHERE chat_id=? ORDER BY id DESC LIMIT 12)', (chat_id, chat_id))
+
+    async def delete_chat(self, chat_id):
+        async with self.send_lock:
+            if chat_id not in self.chats and chat_id not in self.hidden_chats:
+                raise HTTPException(404, 'Không có hội thoại này')
+            with closing(sqlite3.connect(self.send_db)) as db, db:
+                db.execute('INSERT OR IGNORE INTO hidden_chats VALUES (?)', (chat_id,))
+            self.hidden_chats.add(chat_id)
+            self.settings_revision += 1
+            config = self.config.model_copy(deep=True)
+            config.watched = [cid for cid in config.watched if cid != chat_id]
+            config.auto_chats = [cid for cid in config.auto_chats if cid != chat_id]
+            self.persist_settings(config)
+            self.invalidate(chat_id)
+            self.chat_state(chat_id)['messages'] = []
+            self.pending.discard(chat_id)
+            self.retry_chats.pop(chat_id, None)
+            getattr(self, '_last_reads', {}).pop(chat_id, None)
+            job = self.jobs.get(chat_id)
+            if job and not job.done():
+                job.cancel()
+        return {'ok': True}
+
+    async def restore_chats(self):
+        async with self.send_lock:
+            # Restore visibility only; old watch/auto-send permissions stay disarmed.
+            config = self.config.model_copy(deep=True)
+            config.watched = [cid for cid in config.watched if cid not in self.hidden_chats]
+            config.auto_chats = [cid for cid in config.auto_chats if cid not in self.hidden_chats]
+            self.persist_settings(config)
+            self.settings_revision += 1
+            with closing(sqlite3.connect(self.send_db)) as db, db:
+                db.execute('DELETE FROM hidden_chats')
+            self.hidden_chats.clear()
+        return {'ok': True}
+
+    async def load_models(self):
+        self.models = await asyncio.to_thread(request_models, self.proxy_url, self.proxy_key)
+        return self.models
+
+    def persist_settings(self, config):
+        temp = self.config_path.with_suffix('.tmp')
+        with temp.open('w', encoding='utf-8') as f:
+            os.chmod(temp, 0o600)
+            f.write(config.model_dump_json())
+            f.flush()
+            os.fsync(f.fileno())
+        temp.replace(self.config_path)
+        self.config = config
+
+    async def save_settings(self, config):
+        if self.hidden_chats.intersection(config.watched + config.auto_chats):
+            raise ValueError('Hội thoại đã xóa khỏi app. Khôi phục trước khi bật theo dõi hoặc Tự chat.')
+        missing = set(config.watched) - self.chats.keys()
+        if missing - set(self.config.watched):
+            raise ValueError('Chỉ chọn hội thoại trong danh sách hiện tại')
+        if missing:
+            if not self.connected:
+                raise HTTPException(503, 'Chờ kết nối và tải danh sách hội thoại xong rồi lưu lại.')
+            # Old selections can outlive a dialog; never let them block saving or stay armed.
+            config.watched = [c for c in config.watched if c in self.chats]
+            config.auto_chats = [c for c in config.auto_chats if c in self.chats]
+        self.settings_revision += 1
+        saving_revision = self.settings_revision
+        # Disarm immediately, even if validating a newly armed chat later fails.
+        reduced = self.config.model_copy(deep=True)
+        reduced.enabled = reduced.enabled and config.enabled
+        reduced.auto_chats = [c for c in reduced.auto_chats if c in config.auto_chats]
+        if reduced != self.config:
+            self.persist_settings(reduced)
+            for chat_id in list(self.states):
+                self.invalidate(chat_id)
+        if config.enabled:
+            if not self.models:
+                await self.load_models()
+            if config.model not in self.models:
+                raise ValueError('Model không có trong danh sách proxy')
+            if config.backup_model and config.backup_model not in self.models:
+                raise ValueError('Model dự phòng không có trong danh sách proxy')
+        config.watched = list(dict.fromkeys(config.watched))
+        config.auto_chats = list(dict.fromkeys(config.auto_chats))
+        baselines = {}
+        # Arming a chat never sends a reply to its old history.
+        for chat_id in config.auto_chats:
+            if chat_id not in self.config.auto_chats or (config.enabled and not self.config.enabled):
+                refreshed = await self.refresh(chat_id)
+                if refreshed is None:
+                    raise ValueError('Có tin mới trong lúc bật Tự chat; vui lòng lưu lại')
+                messages = self.chat_state(chat_id)['messages']
+                latest = max((m['id'] for m in messages), default=0)
+                baselines[chat_id] = latest
+        if saving_revision != self.settings_revision:
+            raise HTTPException(409, 'Có lượt lưu mới hơn. Kiểm tra lại cài đặt trước khi lưu tiếp.')
+        with closing(sqlite3.connect(self.send_db)) as db, db:
+            for chat_id, latest in baselines.items():
+                db.execute('INSERT INTO auto_seen VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET message_id=MAX(message_id, excluded.message_id)', (chat_id, latest))
+        self.persist_settings(config)
+        for chat_id in list(self.states):
+            self.invalidate(chat_id)
+            self.chat_state(chat_id)['status'] = 'Đã đổi cài đặt'
+        if config.enabled:
+            for chat_id in config.watched:
+                self.schedule(chat_id)
+
+    async def refresh(self, chat_id):
+        if chat_id in self.hidden_chats:
+            return None
+        if time.monotonic() < self.retry_after:
+            raise RuntimeError('TelegramCooldown')
+        lock = self.locks.setdefault(chat_id, asyncio.Lock())
+        async with lock:
+            if chat_id in self.hidden_chats:
+                return None
+            state = self.chat_state(chat_id)
+            revision = state['version']
+            result = await asyncio.wait_for(self.client.get_messages(chat_id, limit=20), 20)
+            if revision != state['version']:
+                return None
+            messages = [{'id': m.id, 'out': bool(m.out),
+                         'text': m.raw_text[:8000] if m.raw_text else getattr(m, 'display_text', None) or '[Tin nhắn ảnh, âm thanh hoặc nội dung khác]',
+                         **({'is_text': False} if not m.raw_text else {}),
+                         **({'media': m.media} if isinstance(getattr(m, 'media', None), dict) else {}),
+                         **({'date': m.date.isoformat()} if getattr(m, 'date', None) else {})}
+                        for m in reversed(result)]
+            changed = messages != state['messages']
+            self.record_activity(chat_id, messages, getattr(result[0], 'date', None) if result else None)
+            if changed:
+                self.invalidate(chat_id)
+                state['messages'] = messages
+                if asyncio.current_task() is not self.jobs.get(chat_id):
+                    self.schedule(chat_id)
+            if not state['replies']:
+                with closing(sqlite3.connect(self.send_db)) as db:
+                    saved = db.execute('SELECT drafts FROM idle_suggestions WHERE chat_id=? AND suggested=1', (chat_id,)).fetchone()
+                if saved and saved[0]:
+                    state['replies'] = json.loads(saved[0])
+                    state['reply_kind'] = 'followup'
+                    state['status'] = 'Gợi chuyện sau 24 giờ · chờ anh duyệt gửi'
+            if not state['replies'] and (changed or state['status'] == 'Chưa tải hội thoại'):
+                state['status'] = ('Anh đã gửi tin cuối · đang chờ tin nhắn mới để gợi ý' if messages and messages[-1]['out'] else 'Đã cập nhật ngữ cảnh')
+            return changed
+
+    def record_activity(self, chat_id, messages, latest_date=None):
+        if not messages:
+            return
+        fingerprint = hashlib.sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()
+        now = time.time()
+        activity_at = min(now, latest_date.timestamp()) if latest_date is not None else now
+        if latest_date is not None:
+            self.chat_activity[chat_id] = max(self.chat_activity.get(chat_id,0), activity_at)
+        with closing(sqlite3.connect(self.send_db)) as db, db:
+            old = db.execute('SELECT fingerprint FROM idle_suggestions WHERE chat_id=?', (chat_id,)).fetchone()
+            if not old or old[0] != fingerprint:
+                db.execute('INSERT OR REPLACE INTO idle_suggestions VALUES (?, ?, ?, 0, NULL)',
+                           (chat_id, fingerprint, activity_at))
+
+    def idle_context(self, chat_id, now=None):
+        with closing(sqlite3.connect(self.send_db)) as db:
+            row = db.execute('SELECT activity_at FROM idle_suggestions WHERE chat_id=?', (chat_id,)).fetchone()
+        return bool(row and (time.time() if now is None else now) - row[0] >= 86400)
+
+    def followup_due(self, chat_id, now=None):
+        state = self.chat_state(chat_id)
+        if (not self.config.enabled or chat_id not in self.config.watched or
+                time.monotonic() < self.retry_chats.get(chat_id, 0) or
+                not state['messages'] or
+                not state['messages'][-1].get('is_text', True)):
+            return False
+        if len(state['messages']) >= 2 and all(m['out'] for m in state['messages'][-2:]):
+            return False  # Avoid another nudge after consecutive unanswered outgoing messages.
+        with closing(sqlite3.connect(self.send_db)) as db:
+            row = db.execute('SELECT activity_at, suggested FROM idle_suggestions WHERE chat_id=?', (chat_id,)).fetchone()
+        return bool(row and not row[1] and (time.time() if now is None else now) - row[0] >= 86400)
+
+    def needs_suggestion(self, chat_id):
+        if (self.stopping or not self.config.enabled or chat_id not in self.config.watched or
+                chat_id in self.hidden_chats or chat_id in self.sending or
+                time.monotonic() < max(self.retry_after, self.retry_chats.get(chat_id, 0))):
+            return False
+        job = self.jobs.get(chat_id)
+        if job is not None and not job.done():
+            return False
+        state = self.chat_state(chat_id)
+        return bool(not state['replies'] and state['messages'] and not state['messages'][-1]['out']
+                    and state['messages'][-1].get('is_text', True))
+
+    def schedule(self, chat_id):
+        if self.stopping or chat_id in self.hidden_chats or chat_id not in self.config.watched or not self.config.enabled:
+            return
+        self.pending.add(chat_id)
+        if chat_id in self.sending:
+            return
+        if chat_id not in self.jobs or self.jobs[chat_id].done():
+            self.jobs[chat_id] = asyncio.create_task(self._process(chat_id))
+
+    async def _process(self, chat_id):
+        try:
+            while chat_id in self.pending and not self.stopping:
+                self.pending.discard(chat_id)
+                await asyncio.sleep(2)
+                if chat_id not in self.config.watched or not self.config.enabled:
+                    return
+                if chat_id in self.sending:
+                    self.pending.add(chat_id)
+                    continue
+                refreshed = await self.refresh(chat_id)
+                if refreshed is None:
+                    self.pending.add(chat_id)
+                    continue
+                # An outgoing final message means the user already answered.
+                state = self.chat_state(chat_id)
+                if self.followup_due(chat_id):
+                    await self.generate_once(chat_id, followup=True)
+                elif state.get('reply_kind') != 'followup' and state['messages'] and not state['messages'][-1]['out'] and state['messages'][-1].get('is_text', True):
+                    revision = state['version']
+                    if await self.generate_once(chat_id):
+                        await self.auto_reply(chat_id)
+                    elif revision != state['version']:
+                        self.schedule(chat_id)
+        except FloodWaitError as exc:
+            self.retry_after = time.monotonic() + exc.seconds
+            self.retry_chats[chat_id] = self.retry_after
+            self.chat_state(chat_id)['status'] = 'Telegram yêu cầu nghỉ; sẽ thử lại sau'
+        except Exception as exc:
+            self.retry_chats[chat_id] = max(time.monotonic() + 60, self.retry_after)
+            self.chat_state(chat_id)['status'] = 'Chưa tạo được gợi ý: ' + type(exc).__name__
+
+    async def generate_once(self, chat_id, manual=None, previous=None, reply_index=None, followup=False, action=''):
+        if chat_id in self.hidden_chats:
+            return False
+        if chat_id in self.sending:
+            return False
+        if manual is None and (not self.config.enabled or chat_id not in self.config.watched):
+            return
+        state = self.chat_state(chat_id)
+        if not state['messages']:
+            return
+        revision = state['version']
+        source_drafts = (state.get('source_replies') or state['replies']).copy()
+        config = self.config.model_dump()
+        choice = manual.model_dump() if manual else config
+        state['status'] = 'Đang chờ lượt AI…'
+        async with self.semaphore:
+            if revision != state['version'] or config != self.config.model_dump():
+                return
+            delay = 15 - (time.monotonic() - self.last_call.get(chat_id, 0))
+            if delay > 0:
+                state['status'] = 'Đang gom tin mới…'
+                await asyncio.sleep(delay)
+            if revision != state['version'] or config != self.config.model_dump():
+                return
+            now = time.monotonic()
+            while self.calls and now - self.calls[0] >= 3600:
+                self.calls.popleft()
+            if len(self.calls) >= 120:
+                self.retry_chats[chat_id] = self.calls[0] + 3601
+                state['status'] = 'Đã đạt giới hạn 120 lượt AI/giờ; thử lại sau'
+                if manual:
+                    raise HTTPException(429, 'Đã đạt 120 lượt AI/giờ. Vui lòng thử lại sau.')
+                return False
+            state['status'] = 'Đang tạo gợi ý…'
+            candidates = [choice['model']] + ([choice['backup_model']] if choice.get('backup_model') else [])
+            for index, selected in enumerate(candidates):
+                if revision != state['version'] or config != self.config.model_dump():
+                    return False
+                while self.calls and time.monotonic() - self.calls[0] >= 3600:
+                    self.calls.popleft()
+                if len(self.calls) >= 120:
+                    self.retry_chats[chat_id] = self.calls[0] + 3601
+                    state['status'] = 'Đã đạt giới hạn 120 lượt AI/giờ; thử lại sau'
+                    if manual:
+                        raise HTTPException(429, 'Đã đạt giới hạn AI/giờ')
+                    return False
+                self.calls.append(time.monotonic())
+                self.last_call[chat_id] = time.monotonic()
+                try:
+                    extra = {'followup': True} if followup else {}
+                    contact = self.contact_context(chat_id)
+                    if choice.get('intent') or contact['examples'] or any(v for k,v in contact['profile'].items() if k != 'learn_edits') or action or followup:
+                        extra['personalization'] = {**contact, 'intent': choice.get('intent', ''), 'action': action, 'reply_index': reply_index, 'now': datetime.now(timezone.utc).isoformat()}
+                    if getattr(self,'targets',{}).get(chat_id,{}).get('type') == 'public_post':
+                        extra['public_comment'] = True
+                    replies = await asyncio.to_thread(request_replies,
+                        (self.proxy_url, selected, self.proxy_key, True, choice.get('styles') or [choice['style']]),
+                        state['messages'].copy(), previous=previous,
+                        **extra)
+                    break
+                except Exception:
+                    if revision != state['version'] or config != self.config.model_dump():
+                        return False
+                    if index == len(candidates) - 1:
+                        raise
+                    state['status'] = 'Model chính lỗi; đang dùng model dự phòng…'
+            if revision == state['version'] and config == self.config.model_dump():
+                self.retry_chats.pop(chat_id, None)
+                if reply_index is not None:
+                    sources = source_drafts if len(source_drafts) == 3 else previous.copy()
+                    sources[reply_index] = replies[reply_index]
+                    state['source_replies'] = sources
+                    drafts = previous.copy()
+                    drafts[reply_index] = replies[reply_index]
+                    replies = drafts
+                if reply_index is None:
+                    state['source_replies'] = replies.copy()
+                state['replies'] = replies
+                state['reply_kind'] = 'followup' if followup else 'reply'
+                state['used_model'] = selected
+                state['status'] = ('Gợi chuyện sau 24 giờ · chờ anh duyệt gửi · ' if followup else 'Có 3 gợi ý · ') + selected
+                if followup:
+                    with closing(sqlite3.connect(self.send_db)) as db, db:
+                        db.execute('UPDATE idle_suggestions SET suggested=1, drafts=? WHERE chat_id=?',
+                                   (json.dumps(replies, ensure_ascii=False), chat_id))
+                return True
+        return False
+
+    async def auto_reply(self, chat_id):
+        if not self.config.enabled or chat_id not in self.config.auto_chats:
+            return
+        state = self.chat_state(chat_id)
+        if state.get('reply_kind') == 'followup':
+            return
+        if (not state['replies'] or not state['messages'] or state['messages'][-1]['out']
+                or not state['messages'][-1].get('is_text', True)):
+            return
+        incoming_id = state['messages'][-1]['id']
+        revision, text = state['version'], state['replies'][0]
+        with closing(sqlite3.connect(self.send_db)) as db:
+            seen = db.execute('SELECT message_id FROM auto_seen WHERE chat_id=?', (chat_id,)).fetchone()
+        if seen is None or incoming_id <= seen[0]:
+            return
+        state['status'] = 'Tự chat: chờ 15 giây trước khi gửi; tắt Tự chat để dừng'
+        await asyncio.sleep(15)
+        if not self.config.enabled or chat_id not in self.config.auto_chats or revision != state['version']:
+            return
+        key = str(uuid5(NAMESPACE_URL, f'telegram-reply:auto:{chat_id}:{incoming_id}'))
+        with closing(sqlite3.connect(self.send_db)) as db, db:
+            count = db.execute('SELECT COUNT(*) FROM auto_attempts WHERE chat_id=? AND created>?', (chat_id, time.time()-3600)).fetchone()[0]
+            if count >= 6:
+                state['status'] = 'Tự chat tạm nghỉ: tối đa 6 lần gửi/giờ cho mỗi chat'
+                return
+            if db.execute('SELECT 1 FROM auto_attempts WHERE request_id=?', (key,)).fetchone():
+                return
+            db.execute('INSERT INTO auto_attempts VALUES (?,?,?)', (key, chat_id, time.time()))
+        try:
+            await self.send(chat_id, SendRequest(text=text, version=revision, request_id=key), automatic=True)
+        except HTTPException as exc:
+            state['status'] = 'Tự chat đã dừng: ' + str(exc.detail)
+            return
+        with closing(sqlite3.connect(self.send_db)) as db, db:
+            db.execute('UPDATE auto_seen SET message_id=? WHERE chat_id=?', (incoming_id, chat_id))
+
+    async def send(self, chat_id, request, automatic=False):
+        if len(request.text) > getattr(self, 'max_send_length', 2000):
+            raise HTTPException(400, 'Nội dung vượt giới hạn ký tự của nền tảng')
+        digest = hashlib.sha256(request.text.encode('utf-8')).hexdigest()
+        async with self.send_lock:
+            if chat_id in self.hidden_chats:
+                raise HTTPException(409, 'Hội thoại đã xóa khỏi app; chưa gửi')
+            if getattr(self, 'block_uncertain_target', False):
+                with closing(sqlite3.connect(self.send_db)) as db:
+                    uncertain = db.execute('SELECT 1 FROM sends WHERE chat_id=? AND message_id IS NULL AND request_id<>?',
+                                           (chat_id, request.request_id)).fetchone()
+                if uncertain:
+                    raise HTTPException(409, 'Lần gửi trước chưa xác định kết quả. Kiểm tra nền tảng trước; chưa gửi thêm.')
+            with closing(sqlite3.connect(self.send_db)) as db, db:
+                prior = db.execute('SELECT chat_id, text_hash, message_id FROM sends WHERE request_id=?',
+                                   (request.request_id,)).fetchone()
+            if prior:
+                if prior[:2] != (chat_id, digest):
+                    raise HTTPException(409, 'Mã gửi đã được dùng cho nội dung khác')
+                if prior[2] is None:
+                    raise HTTPException(409, 'Chưa xác định lần gửi trước đã thành công chưa. Kiểm tra Telegram trước khi gửi lại.')
+                return {'ok': True, 'message_id': prior[2]}
+            if chat_id not in self.chats or not self.connected:
+                raise HTTPException(409, 'Hội thoại chưa sẵn sàng')
+            try:
+                await self.refresh(chat_id)
+            except Exception:
+                raise HTTPException(503, 'Chưa kiểm tra được tin nhắn mới. Chưa gửi; vui lòng thử lại.')
+            if request.version != self.chat_state(chat_id)['version']:
+                raise HTTPException(409, 'Hội thoại có thay đổi. Kiểm tra tin mới và gợi ý trước khi gửi.')
+            if automatic and (not self.config.enabled or chat_id not in self.config.auto_chats):
+                raise HTTPException(409, 'Tự chat đã tắt; chưa gửi')
+            with closing(sqlite3.connect(self.send_db)) as db, db:
+                db.execute('INSERT INTO sends VALUES (?, ?, ?, NULL)', (request.request_id, chat_id, digest))
+            learning_original = ''
+            before_messages = self.chat_state(chat_id)['messages'].copy()
+            before_config = self.config.model_dump()
+            remaining_drafts = self.chat_state(chat_id)['replies'].copy()
+            remaining_sources = (self.chat_state(chat_id).get('source_replies') or remaining_drafts).copy()
+            for values in (remaining_drafts, remaining_sources):
+                if request.reply_index is not None and request.reply_index < len(values):
+                    values[request.reply_index] = ''
+            learning_enabled = not automatic and self.contact_context(chat_id)['profile']['learn_edits']
+            drafts = self.chat_state(chat_id).get('source_replies') or self.chat_state(chat_id)['replies']
+            if learning_enabled and request.reply_index is not None and request.reply_index < len(drafts):
+                learning_original = drafts[request.reply_index]
+            self.sending.add(chat_id)
+            self.invalidate(chat_id)
+            self.pending.discard(chat_id)
+            self.retry_chats.pop(chat_id, None)
+            try:
+                sent = await asyncio.wait_for(self.client.send_message(chat_id, request.text,
+                                              parse_mode=None, link_preview=False), timeout=getattr(self, 'send_timeout', 30))
+                with closing(sqlite3.connect(self.send_db)) as db, db:
+                    db.execute('UPDATE sends SET message_id=? WHERE request_id=?', (sent.id, request.request_id))
+            except SendNotAttempted:
+                with closing(sqlite3.connect(self.send_db)) as db, db:
+                    db.execute('DELETE FROM sends WHERE request_id=? AND message_id IS NULL', (request.request_id,))
+                raise
+            except Exception:
+                raise HTTPException(502, 'Chưa xác định Telegram đã nhận tin chưa. Kiểm tra Telegram; app không tự gửi lại.')
+            finally:
+                self.sending.discard(chat_id)
+                if chat_id in self.pending:
+                    self.schedule(chat_id)
+            if learning_original:
+                try:
+                    self.learn_edit(chat_id, learning_original, request.text)
+                except sqlite3.Error:
+                    pass  # A learning failure must never turn a confirmed send into a retry.
+            try:
+                await self.refresh(chat_id)
+            except Exception:
+                pass
+            state = self.chat_state(chat_id)
+            messages = state['messages']
+            # Retain other cards only after observing this confirmed send with no other context change.
+            if (not automatic and request.reply_index is not None and remaining_drafts and self.config.model_dump() == before_config
+                    and messages and messages[-1]['out'] and messages[-1]['id'] == sent.id
+                    and messages[-1]['text'] == request.text
+                    and len(messages) == min(20, len(before_messages) + 1)
+                    and messages[:-1] == before_messages[-19:]):
+                state['replies'] = remaining_drafts
+                state['source_replies'] = remaining_sources
+            self.chat_state(chat_id)['status'] = 'Đã gửi tin nhắn'
+            return {'ok': True, 'message_id': sent.id}
+
+    async def on_new_message(self, event):
+        if not getattr(event, 'out', False):
+            self.incoming_notification(event.chat_id, getattr(event, 'id', 0))
+        await self.on_message(event)
+
+    async def on_message(self, event):
+        chat_id = event.chat_id
+        message_date = getattr(getattr(event, 'message', None), 'date', None)
+        if message_date is not None:
+            self.chat_activity[chat_id] = max(self.chat_activity.get(chat_id,0), message_date.timestamp())
+        if chat_id not in self.config.watched and chat_id not in self.states:
+            return
+        self.invalidate(chat_id)
+        self.schedule(chat_id)
+
+    async def on_delete(self, event):
+        for chat_id, state in list(self.states.items()):
+            if event.chat_id == chat_id or (event.chat_id is None and
+                    any(m['id'] in event.deleted_ids for m in state['messages'])):
+                self.invalidate(chat_id)
+                self.schedule(chat_id)
+
+    async def _connect(self):
+        if self.client:
+            await self.client.disconnect()
+        self.client = TelegramClient(str(self.data_dir / 'telegram.session'), self.api_id, self.api_hash,
+                                     device_model='Telegram Reply sv222', system_version='Docker Linux',
+                                     app_version='1.0', connection_retries=3)
+        await asyncio.wait_for(self.client.connect(), 20)
+        if not await asyncio.wait_for(self.client.is_user_authorized(), 20):
+            raise RuntimeError('SessionUnauthorized')
+        me = await asyncio.wait_for(self.client.get_me(), 20)
+        self.account = me.first_name or 'Telegram'
+        dialogs = await asyncio.wait_for(self.client.get_dialogs(limit=200), 25)
+        for dialog in dialogs:
+            date = getattr(dialog, 'date', None)
+            if date is not None:
+                self.chat_activity[dialog.id] = max(self.chat_activity.get(dialog.id,0),date.timestamp())
+        self.chats = {d.id: d.name for d in dialogs if d.is_user and not getattr(d.entity, 'bot', False)
+                      and d.id != me.id}
+        self.client.add_event_handler(self.on_new_message, events.NewMessage())
+        self.client.add_event_handler(self.on_message, events.MessageEdited())
+        self.client.add_event_handler(self.on_delete, events.MessageDeleted())
+        self.connected = True
+        self.error = ''
+
+    async def run(self):
+        while not self.stopping:
+            try:
+                if time.monotonic() < self.retry_after:
+                    await asyncio.sleep(min(30, self.retry_after - time.monotonic()))
+                    continue
+                if not self.connected or not self.client or not self.client.is_connected():
+                    self.connected = False
+                    await self._connect()
+                for chat_id in self.config.watched:
+                    if chat_id in self.chats and (chat_id not in self.jobs or self.jobs[chat_id].done()):
+                        changed = await self.refresh(chat_id)
+                        if changed or (chat_id in self.retry_chats and time.monotonic() >= self.retry_chats[chat_id]) or self.followup_due(chat_id) or self.needs_suggestion(chat_id):
+                            self.schedule(chat_id)
+                await asyncio.sleep(30)
+            except FloodWaitError as exc:
+                self.retry_after = time.monotonic() + exc.seconds
+                self.error = 'Telegram yêu cầu nghỉ; sẽ thử lại sau'
+            except Exception as exc:
+                self.connected = False
+                self.error = 'Kết nối chưa sẵn sàng: ' + type(exc).__name__
+                await asyncio.sleep(15)
+
+    async def stop(self):
+        self.stopping = True
+        tasks = list(self.jobs.values()) + ([self.worker] if self.worker else [])
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if self.client:
+            await self.client.disconnect()
+
+
+AI_FIELDS = ('model', 'backup_model', 'style', 'styles', 'enabled')
+
+
+class SharedAI:
+    def __init__(self, engines):
+        self.engines = engines
+        self.lock = asyncio.Lock()
+        # Migrate from Telegram preferences, conservatively preserving any AI-off switch.
+        values = {k: getattr(engines[0].config, k) for k in AI_FIELDS}
+        values['enabled'] = all(e.config.enabled for e in engines)
+        self.values = values
+        for e in engines:
+            e.shared_ai = self
+            merged = e.config.model_copy(update={**values, 'global_ai': False}, deep=True)
+            if merged != e.config:
+                e.persist_settings(merged)
+
+    async def save(self, settings):
+        async with self.lock:
+            root = self.engines[0]
+            values = {k: getattr(settings, k) for k in AI_FIELDS}
+            if settings.enabled:
+                if not root.models:
+                    await root.load_models()
+                if settings.model not in root.models or (settings.backup_model and settings.backup_model not in root.models):
+                    raise ValueError('Model không có trong danh sách proxy')
+            # Obtain all enable baselines before changing any account's configuration.
+            baselines = []
+            for e in self.engines:
+                if settings.enabled and not e.config.enabled:
+                    for cid in e.config.auto_chats:
+                        if cid not in e.chats or not e.connected:
+                            raise HTTPException(503, 'Chờ các tài khoản có Tự chat kết nối trước khi bật AI chung.')
+                        if await e.refresh(cid) is None:
+                            raise HTTPException(409, 'Có tin mới khi bật AI. Hãy thử lưu lại.')
+                        baselines.append((e, cid, max((m['id'] for m in e.chat_state(cid)['messages']), default=0)))
+            for e, cid, latest in baselines:
+                with closing(sqlite3.connect(e.send_db)) as db, db:
+                    db.execute('INSERT INTO auto_seen VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET message_id=MAX(message_id,excluded.message_id)', (cid,latest))
+            previous = [(e,e.config.model_copy(deep=True)) for e in self.engines]
+            try:
+                for e in self.engines:
+                    e.persist_settings(e.config.model_copy(update={**values,'global_ai':False},deep=True))
+            except OSError:
+                for e,old in previous:
+                    e.persist_settings(old)
+                raise
+            self.values = values
+            for e in self.engines:
+                e.settings_revision += 1
+                for cid in list(e.states):
+                    e.invalidate(cid)
+                if settings.enabled:
+                    for cid in e.config.watched:
+                        e.schedule(cid)
+
+
+def create_app(engine, token=None, start_engine=True, threads_engine=None, threads_inbox_engine=None, zalo_engine=None, zalo_second_engine=None):
+
+    if zalo_engine or zalo_second_engine:
+        SharedAI([engine] + [e for e in (zalo_engine,zalo_second_engine) if e])
+
+    @asynccontextmanager
+    async def lifespan(app):
+        if start_engine:
+            engine.worker = asyncio.create_task(engine.run())
+            for companion in (threads_engine, threads_inbox_engine, zalo_engine, zalo_second_engine):
+                if companion:
+                    companion.worker = asyncio.create_task(companion.run())
+        yield
+        if start_engine:
+            await engine.stop()
+            for companion in (threads_engine, threads_inbox_engine, zalo_engine, zalo_second_engine):
+                if companion:
+                    await companion.stop()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=['192.168.50.222', '127.0.0.1', 'localhost', 'testserver'])
+
+    @app.middleware('http')
+    async def headers(request, call_next):
+        if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            origin = request.headers.get('origin')
+            if (request.headers.get('x-requested-with') != 'TelegramReply' or
+                    (origin and (urlsplit(origin).scheme not in ('http', 'https') or
+                                 urlsplit(origin).netloc != request.headers.get('host')))):
+                return Response('Yêu cầu phải xuất phát từ giao diện app', status_code=403)
+        try:
+            length = int(request.headers.get('content-length', '0'))
+        except ValueError:
+            return Response(status_code=400)
+        if length > 16384:
+            return Response(status_code=413)
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        return response
+
+    @app.get('/health')
+    async def health():
+        return {'ok': True}
+
+    @app.get('/auth/session')
+    async def lock_status():
+        return {'enabled': False, 'locked': False}
+
+    @app.get('/auth/client.js')
+    async def lock_client():
+        return FileResponse(Path(__file__).parent / 'static' / 'idle-lock.js', media_type='application/javascript')
+
+    @app.get('/')
+    async def index(request: Request):
+        if getattr(app.state, 'threads_browse', False) and request.query_params.get('view') != 'comments':
+            return FileResponse(Path(__file__).parent / 'static' / 'threads.html')
+        return FileResponse(Path(__file__).parent / 'static' / 'index.html')
+
+    @app.get('/settings')
+    @app.get('/settings/')
+    async def settings_page():
+        if getattr(engine, 'shared_ai', None) and engine.shared_ai.engines[0] is not engine:
+            return RedirectResponse('/settings/', status_code=307)
+        return FileResponse(Path(__file__).parent / 'static' / 'index.html')
+
+    @app.get('/api/state')
+    async def state():
+        return engine.public_state()
+
+    @app.get('/api/needs-reply')
+    async def needs_reply():
+        rows = []
+        for source, prefix, label in ((engine, '', 'Telegram'), (zalo_engine, '/zalo', 'Zalo 1'),
+                                       (zalo_second_engine, '/zalo-2', 'Zalo 2')):
+            if source is None:
+                continue
+            with closing(sqlite3.connect(source.send_db)) as db:
+                unread = dict(db.execute('SELECT chat_id, COUNT(*) FROM unread_messages GROUP BY chat_id'))
+            for cid, name in source.chats.items():
+                if cid in source.hidden_chats:
+                    continue
+                state = source.states.get(cid) or {}
+                messages = state.get('messages') or []
+                draft = bool(messages and any(state.get('replies', []))
+                             and (not messages[-1]['out'] or state.get('reply_kind') == 'followup'))
+                count = unread.get(cid, 0)
+                if count or draft:
+                    rows.append({'name': name, 'platform': label, 'href': f'{prefix}/?chat={cid}',
+                                 'unread_count': count, 'draft_ready': draft,
+                                 'activity': source.chat_activity.get(cid, 0)})
+        rows.sort(key=lambda row: -row['activity'])
+        return {'chats': rows}
+
+    media_slots = asyncio.Semaphore(3)
+
+    @app.get('/api/chats/{chat_id}/messages/{message_id}/media')
+    async def media_preview(chat_id: int, message_id: int):
+        if chat_id in engine.hidden_chats or not hasattr(engine, 'media_for_message'):
+            raise HTTPException(404, 'Không có ảnh này')
+        media = engine.media_for_message(chat_id, message_id)
+        if not media:
+            raise HTTPException(404, 'Ảnh đã thu hồi hoặc chưa được đồng bộ')
+        from media_preview import download_preview
+        try:
+            async with media_slots:
+                content, kind = await asyncio.to_thread(download_preview, media['url'])
+        except Exception:
+            raise HTTPException(502, 'Chưa tải được ảnh; liên kết có thể đã hết hạn') from None
+        if chat_id in engine.hidden_chats or engine.media_for_message(chat_id, message_id) != media:
+            raise HTTPException(404, 'Ảnh đã thay đổi hoặc thu hồi')
+        return Response(content, media_type=kind)
+
+    @app.get('/api/models')
+    async def models():
+        try:
+            return {'models': await engine.load_models()}
+        except Exception:
+            raise HTTPException(502, 'Không tải được danh sách model từ proxy')
+
+    @app.post('/api/config')
+    async def config(settings: Settings):
+        try:
+            shared = getattr(engine, 'shared_ai', None)
+            if shared and settings.global_ai:
+                await shared.save(settings)
+            elif shared:
+                async with shared.lock:
+                    settings = Settings(**{**settings.model_dump(), **shared.values, 'global_ai': False})
+                    await engine.save_settings(settings)
+            else:
+                settings.global_ai = False
+                await engine.save_settings(settings)
+            return engine.config.model_dump()
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except Exception:
+            raise HTTPException(503, 'Chưa lưu được cấu hình; kiểm tra kết nối proxy hoặc ổ đĩa')
+
+    def check_chat(chat_id):
+        if chat_id not in engine.chats or chat_id in engine.hidden_chats:
+            raise HTTPException(404, 'Không có chat riêng này')
+        if not engine.connected:
+            raise HTTPException(503, 'Nền tảng chưa kết nối')
+
+    @app.get('/api/chat/{chat_id}')
+    async def chat(chat_id: int):
+        check_chat(chat_id)
+        try:
+            # Watched conversations are refreshed by the worker; other chats are read on demand.
+            if chat_id not in engine.states or chat_id not in engine.config.watched or not engine.chat_state(chat_id)['messages']:
+                await engine.refresh(chat_id)
+            snapshot = engine.chat_state(chat_id)
+            notification = engine.notification(chat_id)
+            notification['unread_through'] = min(notification['unread_through'], max((m['id'] for m in snapshot['messages']), default=0))
+            return {**snapshot, **notification}
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(503, 'Chưa tải được hội thoại')
+
+    @app.delete('/api/chat/{chat_id}')
+    async def delete_chat(chat_id: int):
+        return await engine.delete_chat(chat_id)
+
+    @app.post('/api/chats/restore')
+    async def restore_chats():
+        return await engine.restore_chats()
+
+    async def manual_generation(chat_id, choice, previous=None, expected_version=None, reply_index=None, action=''):
+        check_chat(chat_id)
+        shared = getattr(engine, 'shared_ai', None)
+        if shared:
+            choice = ManualRequest(**{k:v for k,v in shared.values.items() if k != 'enabled'}, intent=choice.intent)
+        try:
+            if not engine.models:
+                await engine.load_models()
+            if choice.model not in engine.models:
+                raise HTTPException(400, 'Model không có trong danh sách proxy. Hãy tải lại danh sách.')
+            if choice.backup_model and choice.backup_model not in engine.models:
+                raise HTTPException(400, 'Model dự phòng không có trong danh sách proxy.')
+            refreshed = await engine.refresh(chat_id)
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(503, 'Chưa tải được ngữ cảnh hoặc model. Vui lòng thử lại.')
+        if refreshed is None or (expected_version is not None and expected_version != engine.chat_state(chat_id)['version']):
+            raise HTTPException(409, 'Hội thoại đã thay đổi. Kiểm tra tin mới trước khi viết lại.')
+        if not engine.chat_state(chat_id)['messages']:
+            raise HTTPException(400, 'Hội thoại chưa có tin nhắn chữ để tạo gợi ý.')
+        followup = engine.chat_state(chat_id).get('reply_kind') == 'followup' or engine.idle_context(chat_id)
+        if reply_index is None:
+            engine.invalidate(chat_id)
+        try:
+            if not await engine.generate_once(chat_id, manual=choice, previous=previous, reply_index=reply_index, followup=followup, action=action):
+                raise HTTPException(409, 'Ngữ cảnh vừa thay đổi. Bấm tạo lại để dùng tin mới nhất.')
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(502, 'AI chưa tạo được gợi ý (' + type(exc).__name__ + '). Hãy thử lại hoặc đổi model.')
+        return {'ok': True}
+
+    @app.post('/api/chat/{chat_id}/generate')
+    async def generate(chat_id: int, choice: ManualRequest):
+        return await manual_generation(chat_id, choice)
+
+    @app.post('/api/chat/{chat_id}/rewrite')
+    async def rewrite(chat_id: int, request: RewriteRequest):
+        choice = ManualRequest(model=request.model, backup_model=request.backup_model, style=request.style, styles=request.styles, intent=request.intent)
+        return await manual_generation(chat_id, choice, request.previous, request.version, request.reply_index, request.action)
+
+    class ReadRequest(BaseModel):
+        model_config = ConfigDict(extra='forbid', strict=True)
+        through: int = Field(ge=0)
+
+    @app.post('/api/chat/{chat_id}/read')
+    async def read_chat(chat_id: int, request: ReadRequest):
+        check_chat(chat_id)
+        return engine.mark_read(chat_id, request.through)
+
+    @app.get('/api/chat/{chat_id}/contact')
+    async def get_contact(chat_id: int):
+        check_chat(chat_id)
+        return engine.contact_context(chat_id)
+
+    @app.put('/api/chat/{chat_id}/contact')
+    async def save_contact(chat_id: int, profile: ContactProfile):
+        check_chat(chat_id)
+        return await engine.update_contact(chat_id, profile=profile)
+
+    @app.delete('/api/chat/{chat_id}/contact')
+    async def reset_contact(chat_id: int):
+        check_chat(chat_id)
+        return await engine.update_contact(chat_id, reset=True)
+
+    @app.delete('/api/chat/{chat_id}/contact/examples/{example_id}')
+    async def remove_example(chat_id: int, example_id: int):
+        check_chat(chat_id)
+        return await engine.update_contact(chat_id, example_id=example_id)
+
+    @app.post('/api/chat/{chat_id}/send')
+    async def send(chat_id: int, request: SendRequest):
+        check_chat(chat_id)
+        return await engine.send(chat_id, request)
+
+    def mount_threads(path, companion):
+        threads_app = create_app(companion, start_engine=False)
+
+        if path == '/threads' and threads_inbox_engine and hasattr(threads_inbox_engine, 'browser'):
+            threads_app.state.threads_browse = False
+
+            class BrowseRequest(BaseModel):
+                model_config = ConfigDict(extra='forbid', strict=True)
+                query: str = Field(default='', max_length=120)
+                cursor: str = Field(default='', max_length=1100)
+                refresh: bool = False
+
+            @threads_app.post('/api/browse')
+            async def browse_threads(request: BrowseRequest):
+                try:
+                    query, cursor = request.query.strip(), request.cursor
+                    reason = ''
+                    if cursor and not cursor.startswith(('web:', 'api:')):
+                        raise HTTPException(409, 'Phiên lướt đã thay đổi. Hãy tải lại từ đầu.')
+                    if query and not cursor.startswith('web:') and hasattr(companion, 'search_public'):
+                        from threads_api import ThreadsSearchUnavailable
+                        try:
+                            result = await companion.search_public(query, cursor.removeprefix('api:'))
+                            return {**result, 'cursor':'api:' + result['cursor'] if result['cursor'] else ''}
+                        except ThreadsSearchUnavailable as exc:
+                            if cursor.startswith('api:'):
+                                raise HTTPException(409, 'API tìm kiếm vừa thay đổi. Hãy tìm lại từ đầu.') from None
+                            reason = str(exc)
+                    elif cursor.startswith('api:'):
+                        raise HTTPException(409, 'Phiên tìm kiếm API đã hết. Hãy tìm lại từ đầu.')
+                    browser = getattr(threads_inbox_engine, 'browse_browser', threads_inbox_engine.browser)
+                    extra = {'force': True} if request.refresh else {}
+                    result = await browser.browse(query, cursor.removeprefix('web:'), **extra)
+                    return {**result, 'source':'web', 'search_note':reason,
+                            'cursor':'web:' + result['cursor'] if result['cursor'] else ''}
+                except HTTPException:
+                    raise
+                except Exception:
+                    raise HTTPException(503, 'Chưa đọc được Threads. Thử tải lại hoặc mở VNC kiểm tra đăng nhập.') from None
+
+        if hasattr(companion, 'search_public'):
+            class SearchRequest(BaseModel):
+                model_config = ConfigDict(extra='forbid', strict=True)
+                query: str = Field(min_length=1, max_length=120)
+                cursor: str = Field(default='', max_length=1000)
+
+            class SelectPostRequest(BaseModel):
+                model_config = ConfigDict(extra='forbid', strict=True)
+                post_id: str = Field(pattern=r'^\d{1,100}$')
+
+            @threads_app.post('/api/search')
+            async def search_posts(request: SearchRequest):
+                from threads_api import ThreadsSearchUnavailable
+                query = request.query.strip()
+                if not query:
+                    raise HTTPException(400, 'Nhập từ khóa để tìm bài.')
+                try:
+                    return await companion.search_public(query, request.cursor)
+                except ThreadsSearchUnavailable as exc:
+                    raise HTTPException(403, str(exc)) from None
+
+            @threads_app.post('/api/search/deselect')
+            async def deselect_post(request: SelectPostRequest):
+                return await companion.deselect_public_post(request.post_id)
+
+            @threads_app.post('/api/search/select')
+            async def select_post(request: SelectPostRequest):
+                return await companion.select_public_post(request.post_id)
+
+        class TargetRequest(BaseModel):
+            model_config = ConfigDict(extra='forbid')
+            url: str = Field(min_length=1, max_length=1000)
+
+        @threads_app.post('/api/targets')
+        async def add_target(request: TargetRequest):
+            try:
+                return await companion.add_url(request.url)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+            except Exception:
+                raise HTTPException(503, 'Chưa thêm được mục Threads. Kiểm tra kết nối tài khoản.')
+
+        if hasattr(companion, 'configure_token'):
+            class ConnectionRequest(BaseModel):
+                model_config = ConfigDict(extra='forbid')
+                access_token: str = Field(min_length=20, max_length=8192)
+
+            @threads_app.post('/api/connection')
+            async def connect_threads(request: Request):
+                try:
+                    payload = ConnectionRequest.model_validate(await request.json())
+                    await companion.configure_token(payload.access_token)
+                    return {'ok': True}
+                except Exception as exc:
+                    # Only expose fixed local messages; validation errors may contain the token.
+                    safe_errors = {
+                        'Token thuộc tài khoản khác; cần tách dữ liệu trước khi đổi tài khoản.',
+                        'Chưa xác định chủ dữ liệu đã lưu; chưa thay token.',
+                    }
+                    if isinstance(exc, ValueError) and str(exc) in safe_errors:
+                        raise HTTPException(400, str(exc)) from None
+                    raise HTTPException(400, 'Token Threads chưa hợp lệ hoặc thiếu quyền. Kiểm tra token do Meta cấp.')
+
+        app.mount(path, threads_app)
+
+    if not threads_engine and threads_inbox_engine:
+        @app.get('/threads')
+        @app.get('/threads/')
+        async def threads_inbox_redirect():
+            return RedirectResponse('/threads-inbox/', status_code=307)
+    if threads_engine:
+        mount_threads('/threads', threads_engine)
+    if threads_inbox_engine:
+        mount_threads('/threads-inbox', threads_inbox_engine)
+    def mount_zalo(path, companion):
+        zalo_app = create_app(companion, start_engine=False)
+
+        @zalo_app.post('/api/login')
+        async def login_zalo():
+            try:
+                return await companion.start_login()
+            except Exception:
+                raise HTTPException(503, 'Chưa tạo được phiên đăng nhập Zalo. Vui lòng thử lại.') from None
+
+        @zalo_app.post('/api/sync-phone', status_code=202)
+        async def sync_phone(request: PhoneSyncRequest = PhoneSyncRequest()):
+            return await companion.start_phone_sync(request.model_dump(exclude_unset=True))
+
+        app.mount(path, zalo_app)
+
+    if zalo_engine:
+        mount_zalo('/zalo', zalo_engine)
+    if zalo_second_engine:
+        mount_zalo('/zalo-2', zalo_second_engine)
+    return app
+
+
+def configured_app():
+    os.umask(0o077)
+    engine = Engine(os.environ.get('DATA_DIR', '/data'), os.environ['PROXY_URL'],
+                    os.environ['PROXY_API_KEY'], int(os.environ['TG_API_ID']), os.environ['TG_API_HASH'])
+    threads_engine = None
+    inbox_engine = None
+    zalo_engine = None
+    zalo_second_engine = None
+    if os.environ.get('THREADS_API_ENABLED'):
+        from threads_api import ThreadsAPIEngine
+        threads_engine = ThreadsAPIEngine(engine.data_dir / 'threads-api', engine.proxy_url, engine.proxy_key)
+    if os.environ.get('THREADS_CDP_URL'):
+        from threads_web import ThreadsEngine
+        inbox_engine = ThreadsEngine(engine.data_dir / 'threads', engine.proxy_url, engine.proxy_key, 0, '')
+    if os.environ.get('ZALO_BRIDGE_URL'):
+        from zalo import ZaloEngine
+        zalo_engine = ZaloEngine(engine.data_dir / 'zalo', engine.proxy_url, engine.proxy_key,
+                                 bridge_url=os.environ['ZALO_BRIDGE_URL'])
+    if os.environ.get('ZALO_SECOND_BRIDGE_URL'):
+        from zalo import ZaloEngine
+        zalo_second_engine = ZaloEngine(engine.data_dir / 'zalo-2', engine.proxy_url, engine.proxy_key,
+                                        bridge_url=os.environ['ZALO_SECOND_BRIDGE_URL'])
+    for companion in (threads_engine, inbox_engine, zalo_engine, zalo_second_engine):
+        if companion:
+            if not companion.config_path.exists():
+                shared = engine.config.model_dump(exclude={'watched', 'auto_chats'})
+                companion.persist_settings(Settings(**shared))
+            companion.calls = engine.calls
+            companion.semaphore = engine.semaphore
+    app = create_app(engine, threads_engine=threads_engine, threads_inbox_engine=inbox_engine, zalo_engine=zalo_engine, zalo_second_engine=zalo_second_engine)
+    lock_path = engine.data_dir / 'app-lock.json'
+    if lock_path.exists():
+        from access_lock import IdleLock
+        credential = json.loads(lock_path.read_text('utf-8'))
+        # Invalid credentials fail startup instead of silently disabling the lock.
+        if len(bytes.fromhex(credential['salt'])) != 16 or len(bytes.fromhex(credential['hash'])) != 64:
+            raise ValueError('Invalid app lock configuration')
+        app.add_middleware(IdleLock, credential=credential)
+    return app

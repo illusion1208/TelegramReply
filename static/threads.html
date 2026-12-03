@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Threads · Bảng tin</title>
+  <style>
+    :root{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#16233c;background:#f4f7fc;color-scheme:light}
+    *{box-sizing:border-box;margin:0}body{font-size:14px;line-height:1.5}button,input{font:inherit;color:inherit}button,a,input{-webkit-tap-highlight-color:transparent}a{color:#1769fa;text-decoration:none}button{cursor:pointer;border:1px solid #e4e9f2;border-radius:10px;background:white;padding:10px 16px}button:disabled{opacity:.55;cursor:wait}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #85b4ff;outline-offset:3px}
+    header{height:70px;padding:0 24px;display:flex;align-items:center;justify-content:space-between;gap:16px}header h1{font-size:19px}.account{color:#65728a;font-size:12px}.layout{display:flex;margin:0 20px 20px;border:1px solid #e4e9f2;border-radius:18px;background:white;min-height:calc(100dvh - 90px);overflow:hidden}
+    .platforms{width:96px;flex-shrink:0;border-right:1px solid #e4e9f2;padding:16px 10px;background:#f9fbff}.platforms a{display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;border-radius:12px;padding:14px 6px;margin-bottom:8px;color:#65728a;font-size:12px}.platforms b{font-size:24px}.platforms a[aria-current]{background:#eaf2ff;color:#1769fa}
+    main{flex:1;min-width:0}.toolbar{position:sticky;top:0;z-index:1;background:linear-gradient(120deg,#fff,#edf4ff);padding:24px;border-bottom:1px solid #e4e9f2}.toolbar-inner{max-width:680px;margin:auto}.toolbar h2{font-size:24px;letter-spacing:-.5px}.toolbar p{color:#65728a;font-size:13px;margin-top:4px}.tabs{display:flex;gap:4px;background:#e7edf7;width:fit-content;max-width:100%;padding:4px;border-radius:12px;margin:16px 0}.tabs a,.tabs button{color:#65728a;border:0;background:transparent;border-radius:9px;padding:9px 16px;font-weight:600;font-size:13px}.tabs [aria-current]{background:white;color:#1769fa;box-shadow:0 2px 6px #1935590b}
+    form{display:flex;gap:8px}input{width:100%;min-width:0;border:1px solid #d4deeb;background:white;border-radius:10px;padding:11px 14px}form button{background:#1769fa;color:white;border-color:#1769fa;white-space:nowrap}.search-note{font-size:11px!important}
+    .feed{max-width:680px;margin:0 auto;padding:20px 24px 32px}.feed-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}.feed-heading h3{font-size:15px}.feed-heading button{font-size:12px;padding:7px 12px}#status{color:#65728a;font-size:13px;margin-bottom:16px}#status.error{color:#b4233b}.post{padding:20px;border:1px solid #e4e9f2;border-radius:16px;margin-bottom:12px;box-shadow:0 4px 20px #19355904}.post-top{display:flex;align-items:center;gap:10px;margin-bottom:12px}.avatar{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:#eaf2ff;color:#1769fa;font-weight:700}.post-author{font-weight:650;overflow-wrap:anywhere}.post-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}.post footer{margin-top:16px;font-size:12px;display:flex;justify-content:space-between;gap:12px}.post footer span{color:#76829a}.empty{padding:48px 12px;text-align:center;color:#65728a}.empty strong{display:block;color:#16233c;font-size:18px;margin-bottom:8px}#load-more{display:block;margin:20px auto 0;min-width:160px}.hidden{display:none!important}.vnc{display:inline-block;margin-bottom:16px}
+    @media(max-width:760px){header{height:56px;padding:0 16px}header h1{font-size:17px}.layout{margin:0;border-radius:0;min-height:calc(100dvh - 56px);border-left:0;border-right:0;flex-direction:column}.platforms{width:100%;display:flex;border-right:0;border-bottom:1px solid #e4e9f2;padding:4px 8px;gap:4px}.platforms a{flex:1;flex-direction:row;justify-content:center;margin:0;padding:8px 4px;font-size:11px}.platforms b{font-size:17px}.toolbar{padding:16px}.toolbar h2{font-size:22px}.tabs{width:100%;margin:12px 0}.tabs a,.tabs button{flex:1;text-align:center;padding:9px 8px}.feed{padding:16px}.post{padding:16px}form{gap:6px}form button{padding:10px}.toolbar p{font-size:12px}}
+  </style>
+</head>
+<body id="threads-browse">
+  <header><h1>@ Reply · Threads</h1><span id="account" class="account">Đang kết nối…</span></header>
+  <div class="layout">
+    <nav class="platforms" aria-label="Nền tảng"><a href="/"><b>➤</b>Telegram</a><a href="/threads/" aria-current="page"><b>@</b>Threads</a><a href="/threads-inbox/"><b>☏</b>Tin nhắn Threads</a><a href="/zalo/"><b>Z</b>Zalo</a></nav>
+    <main>
+      <section class="toolbar"><div class="toolbar-inner">
+        <h2>Lướt Threads</h2><p>Đọc bảng tin, tìm câu chuyện thú vị và tiếp nối bình luận.</p>
+        <nav class="tabs" aria-label="Nội dung Threads"><button id="tab-feed" type="button" aria-current="page">Bảng tin</button><button id="tab-search" type="button">Tìm kiếm</button><a href="/threads/?view=comments">Bình luận</a></nav>
+        <form id="search-form" role="search"><input id="search" type="search" maxlength="120" placeholder="Tìm bài viết trên Threads…" aria-label="Tìm bài viết" autocomplete="off"><button id="search-submit" type="submit">Tìm kiếm</button></form>
+        <p id="source-note" class="search-note">Đọc bằng tài khoản Threads đã đăng nhập trên server.</p>
+      </div></section>
+      <section class="feed" aria-label="Bài viết Threads">
+        <div class="feed-heading"><h3 id="feed-title">Dành cho anh</h3><button id="refresh" type="button">↻ Làm mới</button></div>
+        <p id="status" role="status" aria-live="polite">Đang tải bảng tin…</p>
+        <a id="vnc" class="vnc hidden" href="http://192.168.50.222:8791/vnc.html?autoconnect=1&amp;resize=scale" target="_blank" rel="noopener noreferrer">Mở trình duyệt server để kiểm tra đăng nhập ↗</a>
+        <div id="posts"></div><button id="load-more" type="button" class="hidden">Tải thêm bài viết</button>
+      </section>
+    </main>
+  </div>
+  <script>
+    (()=>{
+      const $=id=>document.getElementById(id), posts=$('posts'), search=$('search');
+      let query='',cursor='',busy=false,count=0;
+      function selectTab(isSearch){$('tab-search').toggleAttribute('aria-current',isSearch);$('tab-feed').toggleAttribute('aria-current',!isSearch);if(isSearch)$('tab-search').setAttribute('aria-current','page');else $('tab-feed').setAttribute('aria-current','page');}
+      function renderPost(post){
+        const url=new URL(post.url);
+        if(url.origin!=='https://www.threads.com'||!/^\/@[\w.-]+\/post\/[\w-]+\/?$/.test(url.pathname))return;
+        const article=document.createElement('article');article.className='post';
+        const top=document.createElement('div');top.className='post-top';
+        const avatar=document.createElement('span');avatar.className='avatar';avatar.setAttribute('aria-hidden','true');avatar.textContent=post.author.slice(0,1).toUpperCase();
+        const author=document.createElement('a');author.className='post-author';author.textContent='@'+post.author;author.href='https://www.threads.com/@'+encodeURIComponent(post.author);author.target='_blank';author.rel='noopener noreferrer';top.append(avatar,author);
+        const text=document.createElement('p');text.className='post-text';text.textContent=post.text;
+        const footer=document.createElement('footer'),note=document.createElement('span'),link=document.createElement('a');note.textContent='Threads';link.textContent='Xem bài, ảnh và bình luận ↗';link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';footer.append(note,link);article.append(top,text,footer);posts.append(article);count++;
+      }
+      async function load(more=false,refresh=false){
+        if(busy)return;busy=true;
+        ['refresh','search-submit','load-more','tab-feed'].forEach(id=>$(id).disabled=true);
+        $('status').classList.remove('error');$('status').textContent=more?'Đang tải thêm bài…':'Đang đọc Threads…';$('vnc').classList.add('hidden');
+        if(!more){cursor='';$('load-more').classList.add('hidden');}
+        try{
+          let response;
+          for(let attempt=0;attempt<3;attempt++){
+            response=await fetch('/threads/api/browse',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'TelegramReply'},body:JSON.stringify({query,cursor:more?cursor:'',refresh})});
+            if(response.status!==503||attempt===2)break;
+            $('status').textContent='Đang kết nối lại Threads…';await new Promise(resolve=>setTimeout(resolve,1500));
+          }
+          const data=await response.json();if(!response.ok){const error=Error(typeof data.detail==='string'?data.detail:'Chưa tải được Threads. Vui lòng thử lại.');error.loginRequired=response.status===401;throw error;}
+          if(!more){count=0;posts.replaceChildren();}
+          data.posts.forEach(renderPost);cursor=data.cursor||'';
+          $('account').textContent=data.account?'@'+data.account:'Threads';
+          $('source-note').textContent=data.source==='api'?'Tìm bài công khai bằng Threads API.':(data.search_note||(query?'Tìm bài bằng phiên Threads trên server.':(data.cached?'Bảng tin đã lưu sẵn · bấm Làm mới để lấy bài mới.':'Bảng tin từ phiên Threads trên server.')));
+          $('feed-title').textContent=query?'Kết quả: '+query:'Dành cho anh';
+          $('status').textContent=count?(cursor?'Đã tải '+count+' bài viết.':'Đã tải '+count+' bài. Chưa có thêm bài ở lượt này.'):(query?'Chưa có bài phù hợp. Thử từ khóa khác.':'Chưa đọc được bài viết. Thử làm mới hoặc kiểm tra phiên đăng nhập.');
+          $('load-more').classList.toggle('hidden',!cursor);
+        }catch(error){$('account').textContent='Chưa tải được Threads';$('status').textContent=error.message;$('status').classList.add('error');$('vnc').classList.toggle('hidden',!error.loginRequired);}
+        finally{busy=false;['refresh','search-submit','load-more','tab-feed'].forEach(id=>$(id).disabled=false);}
+      }
+      $('search-form').addEventListener('submit',event=>{event.preventDefault();if(busy)return;query=search.value.trim();selectTab(!!query);load();});
+      $('tab-feed').addEventListener('click',()=>{query='';search.value='';selectTab(false);load();});
+      $('tab-search').addEventListener('click',()=>{search.focus();selectTab(true);});
+      $('refresh').addEventListener('click',()=>load(false,true));$('load-more').addEventListener('click',()=>load(true));
+      load();
+    })();
+  </script>
+</body>
+</html>

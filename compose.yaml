@@ -1,0 +1,98 @@
+services:
+  telegram-reply:
+    build: .
+    container_name: telegram-reply
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      THREADS_API_ENABLED: ""
+      THREADS_CDP_URL: ""
+      ZALO_BRIDGE_URL: http://zalo-api:8792
+      ZALO_SECOND_BRIDGE_URL: http://zalo-api-2:8792
+    ports:
+      - "192.168.50.222:8789:8789"
+    volumes:
+      - ./data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    cpus: 0.5
+    pids_limit: 100
+    stop_grace_period: 45s
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8789/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "2"
+
+  zalo-api: &zalo-api-common
+    build: ./zalo-bridge
+    container_name: telegram-reply-zalo-api
+    restart: unless-stopped
+    volumes:
+      - ./data/zalo-api:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    cpus: 0.5
+    pids_limit: 64
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8792/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "2"
+
+  zalo-api-2:
+    <<: *zalo-api-common
+    container_name: telegram-reply-zalo-api-2
+    volumes:
+      - ./data/zalo-api-2:/data
+
+  threads-browser:
+    profiles: [threads-disabled]
+    image: telegram-reply-patchright-browser:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.browser
+    container_name: telegram-reply-threads-browser
+    hostname: threads-browser
+    restart: unless-stopped
+    shm_size: 1g
+    environment:
+      DISPLAY: :99
+    ports:
+      - "192.168.50.222:8791:7900"
+    volumes:
+      - threads-browser-home:/home/seluser
+    mem_limit: 3g
+    cpus: 1.5
+    pids_limit: 512
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "2"
+
+volumes:
+  threads-browser-home:

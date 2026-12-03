@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mở khóa Reply Assistant</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f0f3f9;color:#1d2940;font-family:system-ui;display:grid;min-height:100dvh;place-items:center;padding:20px}
+main{width:min(100%,360px);background:white;border-radius:24px;padding:24px;box-shadow:0 16px 55px #23355516;text-align:center}h1{font-size:23px;margin:8px 0}p{line-height:1.5;color:#626d81;font-size:14px}
+label{display:block;font-weight:600;font-size:14px}input{width:100%;padding:12px;font:28px system-ui;letter-spacing:12px;text-indent:12px;text-align:center;border:0;background:#f3f5fa;border-radius:12px;margin-top:12px;height:60px;caret-color:transparent}
+.keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:18px}button{border:0;border-radius:50%;width:72px;height:64px;max-width:100%;justify-self:center;background:#f0f3f9;color:#1d2940;font:26px system-ui;cursor:pointer;touch-action:manipulation}button:hover{background:#e5eaff}button:active{background:#ccd6ff}button:disabled{opacity:.5}.minor-key{font-size:13px;background:transparent}
+#error{color:#b42318;min-height:42px;margin:12px 0 0}input:focus-visible,button:focus-visible{outline:3px solid #9aa9ff}#status{margin:12px 0 0;min-height:22px;font-size:13px}
+@media(max-height:650px){body{padding:10px}main{padding:16px}h1{margin:0}.keypad{gap:6px;margin-top:10px}button{height:52px}p{margin:8px 0}#error{min-height:22px}}
+</style>
+<main>
+  <h1>Mở khóa ứng dụng</h1>
+  <p>Nhập 6 số để mở khóa. App tự khóa sau 1 giờ không thao tác.</p>
+  <form id="unlock">
+    <label for="password">Mật khẩu gồm 6 số</label>
+    <input id="password" type="password" inputmode="none" autocomplete="off" maxlength="6" readonly>
+    <div class="keypad" role="group" aria-label="Bàn phím số">
+      <button type="button" data-digit="1">1</button><button type="button" data-digit="2">2</button><button type="button" data-digit="3">3</button>
+      <button type="button" data-digit="4">4</button><button type="button" data-digit="5">5</button><button type="button" data-digit="6">6</button>
+      <button type="button" data-digit="7">7</button><button type="button" data-digit="8">8</button><button type="button" data-digit="9">9</button>
+      <button type="button" id="clear" class="minor-key">Xóa hết</button><button type="button" data-digit="0">0</button><button type="button" id="backspace" aria-label="Xóa một số">⌫</button>
+    </div>
+    <p id="status" role="status" aria-live="polite">Nhập đủ 6 số sẽ tự mở khóa</p>
+    <p id="error" role="alert"></p>
+  </form>
+</main>
+<script>
+(function () {
+  var input = document.getElementById('password'), busy = false;
+  var error = document.getElementById('error'), status = document.getElementById('status');
+  function enter(value) {
+    if (busy) return;
+    input.value = value.replace(/\D/g, '').slice(0, 6);
+    error.textContent = '';
+    status.textContent = input.value.length ? 'Đã nhập ' + input.value.length + '/6 số' : 'Nhập đủ 6 số sẽ tự mở khóa';
+    if (input.value.length === 6) unlock();
+  }
+  async function unlock() {
+    if (busy || input.value.length !== 6) return;
+    busy = true;
+    document.querySelectorAll('.keypad button').forEach(function (button) { button.disabled = true; });
+    status.textContent = 'Đang mở khóa…';
+    try {
+      var response = await fetch('/auth/unlock', {method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'TelegramReply'},body:JSON.stringify({password:input.value})});
+      var data = await response.json();
+      if (!response.ok) throw Error(data.detail);
+      var next = new URLSearchParams(location.search).get('next') || '/';
+      location.replace(next.startsWith('/') && !next.startsWith('//') && !next.includes('\\') && !/[\x00-\x20]/.test(next) ? next : '/');
+    } catch (failure) {
+      input.value = '';
+      error.textContent = failure.message || 'Chưa kết nối được server';
+      status.textContent = 'Nhập lại 6 số để mở khóa';
+    } finally {
+      busy = false;
+      document.querySelectorAll('.keypad button').forEach(function (button) { button.disabled = false; });
+    }
+  }
+  document.querySelectorAll('[data-digit]').forEach(function (button) { button.addEventListener('click', function () { enter(input.value + button.dataset.digit); }); });
+  document.getElementById('backspace').addEventListener('click', function () { enter(input.value.slice(0, -1)); });
+  document.getElementById('clear').addEventListener('click', function () { enter(''); });
+  document.addEventListener('keydown', function (event) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (/^[0-9]$/.test(event.key)) { event.preventDefault(); enter(input.value + event.key); }
+    if (event.key === 'Backspace') { event.preventDefault(); enter(input.value.slice(0, -1)); }
+    if (event.key === 'Escape') enter('');
+  });
+  document.addEventListener('paste', function (event) { event.preventDefault(); enter(event.clipboardData.getData('text')); });
+  document.getElementById('unlock').addEventListener('submit', function (event) { event.preventDefault(); unlock(); });
+})();
+</script>
+</html>

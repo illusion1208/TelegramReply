@@ -1,0 +1,10 @@
+.env
+.env.*
+data/
+backups/
+.private/
+*.sqlite*
+*.session*
+node_modules/
+.venv/
+__pycache__/

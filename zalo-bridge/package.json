@@ -1,0 +1,1 @@
+{"name":"reply-zalo-bridge","private":true,"type":"module","scripts":{"start":"node bridge.mjs","test":"node --test bridge.test.mjs"},"dependencies":{"zca-js":"2.4.0"}}

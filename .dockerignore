@@ -1,0 +1,16 @@
+*
+!Dockerfile
+!Dockerfile.browser
+!browser-start.sh
+!requirements-server.txt
+!server.py
+!access_lock.py
+!media_preview.py
+!core.py
+!ai.py
+!static/
+!static/**
+!threads_web.py
+!threads_api.py
+
+!zalo.py

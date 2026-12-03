@@ -1,0 +1,2081 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
+  <title>Trợ lý Phản hồi Telegram</title>
+  <style>
+    :root { --bg-main:#f4f7fc; --bg-surface:#fff; --bg-card:#f5f7fb; --bg-card-hover:#edf3ff; --border-subtle:#e4e9f2; --border-active:#1769fa; --teal-primary:#1769fa; --teal-dim:#eaf2ff; --text-main:#16233c; --text-muted:#65728a; --text-dim:#76829a; --danger:#b4233b; --success:#168254; --warning:#9b630c; --radius-sm:8px; --radius-md:12px; --radius-lg:16px; --shadow:0 12px 40px #1935590b; font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; color-scheme:light; }
+    *,*::before,*::after { box-sizing:border-box; margin:0; padding:0; }
+    body { background:var(--bg-main); color:var(--text-main); font-size:14px; line-height:1.5; }
+    button,input,select,textarea { font:inherit; color:inherit; }
+    button,a,input,select,textarea,summary { -webkit-tap-highlight-color:transparent; }
+    button { cursor:pointer; border:1px solid transparent; border-radius:8px; min-height:38px; padding:8px 12px; font-weight:600; background:transparent; }
+    button:hover { filter:brightness(.97); }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    :focus-visible { outline:3px solid #76aaff; outline-offset:3px; }
+    .hidden { display:none!important; }
+    a { color:var(--teal-primary); text-decoration:none; }
+    a:hover { text-decoration:underline; }
+    #app-screen { height:100vh; height:100dvh; max-width:1800px; margin:auto; display:flex; flex-direction:column; overflow:hidden; }
+    header { display:flex; align-items:center; justify-content:space-between; gap:20px; padding:16px 24px; flex-shrink:0; }
+    .header-brand,.header-status-area { display:flex; align-items:center; gap:12px; min-width:0; }
+    .logo-badge { display:grid; place-items:center; width:36px; height:36px; border-radius:11px 11px 11px 3px; background:var(--teal-primary); color:white; font-size:15px; font-weight:800; flex-shrink:0; }
+    .header-title { font-weight:750; font-size:19px; letter-spacing:-.6px; }
+    .account-text { color:var(--text-muted); font-size:13px; overflow:hidden; text-overflow:ellipsis; max-width:200px; white-space:nowrap; }
+    .status-pill { display:inline-flex; align-items:center; gap:7px; padding:5px 9px; border-radius:20px; font-size:12px; background:var(--bg-card); color:var(--text-muted); max-width:100%; overflow-wrap:anywhere; }
+    .status-dot { width:7px; height:7px; border-radius:50%; background:#abb6c8; flex-shrink:0; }
+    .status-dot.connected { background:var(--success); }
+    .status-dot.disconnected { background:var(--danger); }
+    .main-workspace { display:flex; flex:1; min-height:0; margin:0 20px 20px; border:1px solid var(--border-subtle); border-radius:18px; background:white; overflow:hidden; box-shadow:var(--shadow); }
+    .platform-nav { display:flex; flex-direction:column; align-items:stretch; gap:10px; padding:20px 10px; width:96px; background:#fafbfe; border-right:1px solid var(--border-subtle); flex-shrink:0; }
+    .platform-nav a { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:7px; border-radius:12px; min-height:68px; padding:10px 4px; font-size:11px; color:var(--text-muted); }
+    .platform-nav a::before { font-size:21px; font-weight:700; line-height:1; }
+    .platform-nav a:nth-child(1)::before { content:'➤'; }
+    .platform-nav a:nth-child(2)::before, .platform-nav a:nth-child(3)::before { content:'Z'; }
+
+    .platform-nav a[aria-current=page] { color:var(--teal-primary); background:var(--teal-dim); font-weight:650; }
+    .panel-left { width:310px; flex-shrink:0; display:flex; flex-direction:column; min-height:0; border-right:1px solid var(--border-subtle); }
+    .section-card { padding:14px 18px; border-bottom:1px solid var(--border-subtle); }
+    .section-title { font-size:14px; font-weight:650; margin-bottom:10px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    summary.section-title { display:list-item; cursor:pointer; margin:0; min-height:30px; padding:3px 0; }
+    details[open]>summary { margin-bottom:12px; }
+    #zalo-connection { flex-shrink:0; max-height:65%; overflow:auto; font-size:12px; }
+    #threads-connection { flex-shrink:0; max-height:45%; overflow:auto; font-size:12px; }
+    .threads-target-input { width:100%; border:1px solid var(--border-subtle); background:white; padding:10px; border-radius:8px; margin:8px 0; }
+    .threads-login { display:block; margin:8px 0; }
+    label[for=threads-target-url] { display:block; margin-top:10px; }
+    .btn-secondary,.btn-icon { background:white; border:1px solid var(--border-subtle); }
+    .btn-primary,.btn-generate { background:var(--teal-primary); color:white; }
+    .btn-primary { margin-top:12px; }
+    .chats-section { display:flex; flex-direction:column; min-height:0; flex:1; }
+    .chats-heading { padding:20px 18px 10px; }
+    .chats-heading .section-title { font-size:17px; margin-bottom:2px; }
+    .chats-heading p { color:var(--text-muted); font-size:12px; }
+    #needs-reply-dialog { width:min(520px,calc(100% - 24px)); max-height:min(70vh,580px); margin:auto; padding:16px; border:1px solid var(--border-subtle); background:var(--bg-card); color:var(--text-main); border-radius:14px; }
+    #needs-reply-dialog::backdrop { background:#141c395f; }
+    #needs-reply-list a { display:block; padding:12px 4px; border-bottom:1px solid var(--border-subtle); overflow-wrap:anywhere; }
+    #needs-reply-list small { display:block; color:var(--text-muted); margin-top:3px; }
+    #zalo-sync-days { margin:0 4px; }
+    .chat-list-container { overflow:auto; flex:1; padding:6px 0; min-height:0; }
+    .chat-row { display:flex; align-items:center; gap:9px; padding:14px 12px; border-bottom:1px solid #f0f3f8; border-left:3px solid transparent; cursor:pointer; }
+    .chat-row:hover { background:#f8faff; }
+    .chat-row.selected { background:var(--teal-dim); border-left-color:var(--teal-primary); }
+    .chat-delete { flex-shrink:0; min-width:44px; min-height:44px; padding:6px; background:transparent; color:#b42318; font-size:12px; }
+    .chat-avatar { width:38px; height:38px; display:grid; place-items:center; flex-shrink:0; border-radius:50%; background:#e2ebff; color:#3562aa; font-weight:700; font-size:12px; }
+    .chat-info-area { min-width:0; flex:1; display:flex; flex-wrap:wrap; gap:2px 12px; align-items:center; }
+    .chat-name-text { order:-1; width:100%; font-size:14px; font-weight:650; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+    .chat-name-btn { text-align:left; padding:2px 0; min-height:0; border:0; border-radius:4px; width:100%; background:transparent; color:inherit; cursor:pointer; }
+    .chat-name-btn:hover { text-decoration:underline; }
+    .chat-name-btn:focus-visible { outline:3px solid #76aaff; outline-offset:2px; }
+    .chat-watch-toggle,.chat-auto-toggle { display:flex; gap:5px; align-items:center; min-height:30px; font-size:11px; color:var(--text-muted); cursor:pointer; }
+    input[type=checkbox] { accent-color:var(--teal-primary); width:15px; height:15px; flex-shrink:0; }
+    .btn-select-chat { font-size:12px; color:var(--teal-primary); padding:6px; }
+    .vnc-link { display:inline-flex; align-items:center; color:var(--teal-primary); font-weight:600; font-size:12px; text-decoration:underline; padding:3px 7px; border-radius:6px; background:var(--teal-dim); white-space:nowrap; }
+    .vnc-link:hover { filter:brightness(.95); }
+    .btn-rewrite-card { color:var(--text-muted); font-size:11px; padding:5px 8px; font-weight:500; }
+    .chat-row { cursor:pointer; }
+    button.chat-name-text { text-align:left; padding:0; min-height:30px; border-radius:4px; }
+    .header-status-area { flex-wrap:wrap; }
+    .chat-warning-banner .vnc-link { min-height:44px; }
+    .inbox-footer { padding:10px 14px; border-top:1px solid var(--border-subtle); font-size:11px; color:var(--text-muted); }
+    .inbox-footer button { width:100%; margin-top:6px; }
+    .panel-right { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden; }
+    .no-chat-selected { flex:1; display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center; padding:24px; color:var(--text-muted); }
+    .threads-hub { flex-shrink:0; padding:20px 24px 14px; background:linear-gradient(120deg,#fff,#edf4ff); border-bottom:1px solid var(--border-subtle); }
+    .threads-hub-top { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+    .threads-hub h1 { font-size:22px; letter-spacing:-.6px; }
+    .threads-hub-copy { color:var(--text-muted); font-size:12px; margin:3px 0 14px; }
+    .threads-tabs { display:flex; gap:4px; padding:4px; width:fit-content; max-width:100%; background:#e7edf7; border-radius:12px; }
+    .threads-tabs a { color:var(--text-muted); text-decoration:none; border-radius:9px; padding:9px 16px; font-weight:650; font-size:13px; text-align:center; }
+    .threads-tabs a[aria-current=page] { background:white; color:var(--teal-primary); box-shadow:0 2px 6px #1935590b; }
+    .threads-summary { display:flex; gap:8px; flex-wrap:wrap; font-size:11px; color:var(--text-muted); margin-top:12px; }
+    .threads-summary span { background:white; border:1px solid var(--border-subtle); border-radius:20px; padding:4px 9px; }
+    .threads-profile { font-size:12px; color:var(--teal-primary); text-decoration:none; }
+    body.threads-page .no-chat-selected { align-items:flex-start; text-align:left; max-width:650px; margin:auto; gap:12px; }
+    .threads-start-steps { display:flex; flex-direction:column; gap:12px; text-align:left; font-size:13px; max-width:440px; }
+    .threads-start-steps p { background:white; padding:12px 16px; border:1px solid var(--border-subtle); border-radius:12px; }
+    body.threads-page .chat-avatar { border-radius:12px; background:#e8effb; }
+    @media(max-width:760px) {
+      .threads-hub { padding:12px 16px; }
+      .threads-hub h1 { font-size:19px; }
+      .threads-tabs { width:100%; }
+      .threads-tabs a { flex:1; padding:9px 7px; font-size:12px; }
+      .threads-hub-copy { margin-bottom:10px; }
+      .chat-open .threads-hub-copy,.chat-open .threads-summary,.chat-open .threads-hub-top { display:none; }
+      body.threads-page .no-chat-selected { padding:20px; }
+    }
+    .chat-active-container { flex:1; min-height:0; display:flex; flex-direction:column; }
+    .chat-reader-header { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:16px 22px; border-bottom:1px solid var(--border-subtle); flex-shrink:0; }
+    .chat-title-group { min-width:0; }
+    .chat-title-text { font-size:17px; font-weight:700; overflow-wrap:anywhere; }
+    #active-chat-status-badge { max-width:180px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:block; }
+    .chat-meta-text { color:var(--text-muted); font-size:11px; overflow-wrap:anywhere; }
+    #active-chat-meta { display:none; }
+    .chat-warning-banner { padding:8px 18px; background:#fff8e9; color:#845b18; font-size:12px; flex-shrink:0; }
+    .message-history-pane { flex:1; min-height:120px; padding:24px; display:flex; flex-direction:column; gap:12px; overflow:auto; background:linear-gradient(#fff,#fcfdff); }
+    .msg-bubble { width:fit-content; max-width:82%; padding:10px 14px; border-radius:16px; overflow-wrap:anywhere; }
+    .msg-in { align-self:flex-start; background:#f0f3f8; border-bottom-left-radius:4px; }
+    .msg-out { align-self:flex-end; background:var(--teal-primary); color:white; border-bottom-right-radius:4px; }
+    .msg-author { font-size:10px; opacity:.7; margin-bottom:3px; }
+    .msg-text { white-space:pre-wrap; }
+    .msg-media { display:block;max-width:min(100%,340px);max-height:320px;object-fit:contain;border-radius:12px;margin-top:8px; }
+    .msg-media.sticker { max-width:160px;max-height:160px; }
+    #chat-message-items {display:flex; flex-direction:column; gap:12px; flex:none;}
+    .suggestions-header { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+    .suggestions-header h3 { font-size:15px; font-weight:700; margin-right:auto; }
+    .suggestions-header h3::before { content:'✦ '; color:var(--teal-primary); }
+    .suggestions-header .chat-meta-text { display:none; }
+    .suggestions-header button { font-size:12px; }
+    .suggestions-grid { display:grid; gap:8px; }
+    .reply-card { border:1px solid var(--border-subtle); border-radius:12px; padding:10px 12px; display:flex; align-items:center; gap:12px; }
+    .reply-card-header { display:flex; gap:6px; align-items:center; order:2; flex-shrink:0; }
+    .reply-label { display:none; }
+    .btn-copy { color:var(--text-muted); font-size:11px; padding:5px 8px; font-weight:500; }
+    .btn-send { background:var(--teal-primary); color:white; font-size:13px; min-width:54px; }
+    .btn-copy.copied { color:var(--success); }
+    .reply-textarea { flex:1; min-width:0; border:0; background:transparent; resize:vertical; padding:5px 0; line-height:1.5; font-size:14px; min-height:42px; max-height:140px; }
+    .ai-config { flex-shrink:0; background:#fbfcff; padding:8px 0; margin-bottom:10px; border-bottom:1px solid var(--border-subtle); }
+    #ai-settings-dialog { width:min(620px,calc(100vw - 24px)); max-height:85dvh; margin:auto; border:1px solid var(--border-subtle); border-radius:16px; padding:20px; color:var(--text-main); overflow:auto; }
+    #ai-settings-dialog::backdrop { background:#14274466; }
+    #delete-chat-dialog { width:min(420px,calc(100vw - 24px)); margin:auto; border:1px solid var(--border-subtle); border-radius:16px; padding:20px; color:var(--text-main); }
+    #delete-chat-dialog::backdrop { background:#14274466; }
+    .dialog-heading { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+    #ai-settings-dialog .ai-config { max-height:none; }
+    .header-config { color:var(--teal-primary); font-size:12px; }
+    .ai-config .section-title { font-size:12px; color:var(--text-muted); }
+    .ai-config .form-group { margin-top:10px; }
+    .ai-config label { font-size:12px; }
+    .model-fields { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+    .model-row { display:flex; gap:6px; }
+    .model-select { width:100%; min-width:0; max-width:100%; border:1px solid var(--border-subtle); border-radius:8px; padding:8px; background:white; }
+    .model-error-text { color:var(--danger); font-size:12px; }
+    .style-cards-grid { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+    .style-card-option { position:relative; }
+    .style-card-option input { position:absolute; width:1px; height:1px; opacity:0; }
+    .style-card-label { display:block; padding:6px 11px; border:1px solid var(--border-subtle); border-radius:20px; cursor:pointer; background:white; }
+    .style-name { display:flex; gap:5px; align-items:center; font-size:12px; }
+    .style-name>span+span,.style-desc { display:none; }
+    .style-card-option input:checked+.style-card-label { color:#1256cd; border-color:#b6d1ff; background:var(--teal-dim); }
+    .style-card-option input:checked+.style-card-label .style-name::before { content:'✓'; }
+    .style-card-option input:focus-visible+.style-card-label { outline:3px solid #76aaff; outline-offset:2px; }
+    .checkbox-wrap { display:flex; gap:8px; align-items:center; padding:6px 0; cursor:pointer; min-height:38px; }
+    .disclosure-box { color:var(--text-muted); font-size:11px; padding:4px 0; }
+    .empty-chat-list { padding:30px 18px; text-align:center; color:var(--text-muted); font-size:13px; }
+    #toast-container { position:fixed; top:12px; right:12px; z-index:1000; display:flex; flex-direction:column; gap:8px; width:min(360px,calc(100vw - 24px)); pointer-events:none; }
+    .toast { pointer-events:auto; padding:12px 16px; border:1px solid var(--border-subtle); border-left:4px solid var(--teal-primary); border-radius:10px; background:white; box-shadow:0 6px 24px #1528451a; overflow-wrap:anywhere; }
+    .toast.error { border-left-color:var(--danger); }
+    .toast.warning { border-left-color:var(--warning); }
+    .toast.success { border-left-color:var(--success); }
+    .mobile-back { display:none; }
+    @media(min-width:1400px) { .panel-left { width:340px; } .message-history-pane { padding:32px; } }
+    @media(max-width:1000px) and (min-width:761px) { .panel-left { width:255px; } .platform-nav { width:72px; } .reply-card { gap:6px; } .btn-copy { font-size:10px; padding:4px; } }
+    @media(max-width:760px) {
+      body { font-size:14px; }
+      header { padding:10px 14px; gap:8px; min-height:62px; }
+      .header-title { font-size:16px; }
+      .logo-badge { width:30px; height:30px; }
+      .header-status-area { gap:6px; }
+      .header-status-area .status-pill { padding:0; background:transparent; }
+      #header-status-text { display:none; }
+      .account-text { max-width:110px; font-size:11px; }
+      .main-workspace { margin:0; border-radius:0; border:0; flex-direction:column; }
+      .platform-nav { order:2; width:100%; flex-direction:row; justify-content:space-around; padding:4px 10px calc(4px + env(safe-area-inset-bottom)); border-right:0; border-top:1px solid var(--border-subtle); }
+      .platform-nav a { min-height:50px; flex:1; font-size:10px; padding:5px; gap:3px; }
+      .platform-nav a::before { font-size:18px; }
+      .panel-left { width:100%; flex:1; border:0; overflow:hidden; }
+      .panel-right { display:none; }
+      .chat-open .panel-left { display:none; }
+      .chat-open .panel-right { display:flex; flex:1; }
+      .chat-open header { display:none; }
+      .chat-open .platform-nav { display:none; }
+      .chat-reader-header { padding:10px 12px; gap:8px; }
+      .mobile-back { display:block; color:var(--teal-primary); min-width:44px; padding:8px; font-size:20px; }
+      .chat-title-group { flex:1; }
+      .chat-title-text { font-size:16px; }
+      .chat-actions-group { max-width:90px; }
+      #active-chat-status-badge { max-width:90px; font-size:10px!important; }
+      #send-recipient { font-size:10px; }
+      .message-history-pane { padding:16px; min-height:100px; }
+      .msg-bubble { max-width:89%; }
+      .suggestions-header { gap:6px; }
+      .suggestions-header h3 { font-size:14px; width:100%; }
+      button { min-height:44px; }
+      .reply-card { padding:10px; gap:8px; flex-direction:column; align-items:stretch; }
+      .reply-card-header { flex-direction:row; gap:6px; order:0; justify-content:flex-end; flex-wrap:wrap; }
+      .btn-copy,.vnc-link { min-height:44px; }
+      .btn-send { min-height:44px; }
+      .reply-textarea,input,select { font-size:16px; }
+      .reply-textarea { flex:none; width:100%; min-height:88px; }
+      .ai-config { padding:4px 0; }
+      .ai-config summary { min-height:44px; padding:10px 0; }
+      .ai-config .btn-primary { width:100%; }
+      .style-card-label { min-height:44px; display:flex; align-items:center; }
+      .chat-watch-toggle,.chat-auto-toggle { min-height:44px; font-size:12px; }
+      .chat-row { padding:12px 16px; }
+      .inbox-footer { padding:8px 16px; }
+      .inbox-footer button { margin-top:3px; }
+      .model-fields { grid-template-columns:1fr; }
+    }
+    @media(max-height:550px) { .chat-open .panel-right { overflow:auto; display:block; } .chat-active-container { min-height:480px; } .ai-config { max-height:none; } }
+
+    .personal-tools {padding:12px 16px;border-bottom:1px solid var(--border-subtle);font-size:13px;}
+    .personal-tools summary {cursor:pointer;font-weight:600;padding:8px 0;}
+    .contact-fields {display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0;}
+    .contact-fields label {display:flex;flex-direction:column;gap:5px;min-width:0;}
+    .contact-fields input,.contact-fields textarea,#reply-intent {width:100%;border:1px solid var(--border-subtle);border-radius:8px;padding:9px;font:inherit;}
+    .contact-wide {grid-column:1 / -1;}
+    .contact-actions,.quick-actions {display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}
+    .contact-actions button,.quick-actions button {min-height:36px;}
+    .learned-example {margin:8px 0;padding:8px;background:var(--bg-card);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;}
+    .intent-label {display:block;margin:0 0 12px;font-size:13px;color:var(--text-muted);}
+    @media(max-width:600px){.contact-fields{grid-template-columns:1fr}.contact-wide{grid-column:auto}.personal-tools{padding:8px 12px}.quick-actions button{min-height:42px}}
+
+      .settings-page-container {flex:1;min-width:0;overflow:auto;padding:24px;}
+    .settings-page-container h1 {margin:16px 0 8px;font-size:24px;}
+    #settings-account-note {color:var(--text-muted);margin-bottom:20px;}
+    #settings-form-home {max-width:760px;}
+    .settings-page .panel-left,.settings-page .panel-right {display:none;}
+    .settings-page .settings-page-container {display:block;}
+    .settings-page .ai-config {max-height:none;padding:0;overflow:visible;}
+    @media(max-width:760px){.settings-page-container{padding:16px}.settings-page #btn-open-ai-settings{font-weight:700}}
+      .chat-unread-badge {background:var(--teal-primary);color:white;border-radius:20px;padding:3px 7px;font-size:11px;min-width:22px;text-align:center;flex-shrink:0;}
+    .chat-row.has-unread .chat-name-text {font-weight:800;}
+    .phone-only { display:none; }
+    @media(max-width:760px) {
+      #app-screen {height:min(100dvh,var(--phone-height,100dvh));--teal-primary:#087f73;--teal-dim:#e6f5f2;}
+      .chat-open .panel-right {display:flex;min-height:0;overflow:hidden;}
+      .chat-active-container {min-height:0;overflow:hidden;}
+      .chat-reader-header {padding:6px 10px;}
+      #active-chat-meta {display:block;}
+      #send-recipient,.chat-actions-group {display:none;}
+      #contact-panel {padding:0 14px;max-height:32%;overflow:auto;flex-shrink:1;}
+      #contact-panel:not([open]) {font-size:12px;}
+      #active-chat-view:not(.chat-info-open) #contact-panel,#active-chat-view:not(.chat-info-open) #chat-warning-banner {display:none;}
+      #phone-chat-info {display:block;min-width:44px;}
+      .chat-warning-banner {font-size:12px;padding:4px 12px;}
+      .message-history-pane {min-height:0;overscroll-behavior:contain;}
+    }
+      .suggestions-pane {display:flex;flex-direction:column;align-self:flex-end;width:min(100%,620px);min-width:0;flex:none;padding:6px 10px;background:var(--bg-card);border:1px solid var(--border-subtle);border-radius:14px;}
+      .suggestions-pane>* {flex-shrink:0;}
+      .suggestions-grid {gap:0;}
+      .pick-options {order:-4;}
+      .pick-options strong {margin-right:auto;font-size:14px;}
+      #draft-status {order:-3;}
+      .reply-card {flex-direction:column;align-items:stretch;border:0;border-bottom:1px solid var(--border-subtle);border-radius:0;padding:0;gap:0;}
+      .reply-card>.reply-textarea,.reply-card-header,.reply-card>.quick-actions,.suggestions-header,.intent-label {display:none;}
+      .pick-tools .reply-card-header,.pick-tools .quick-actions,.pick-tools .suggestions-header {display:flex;}
+      .pick-tools .intent-label {display:block;}
+      .pick-tools .reply-card .btn-send,.pick-tools .suggestions-header h3 {display:none;}
+      .pick-row {display:grid;grid-template-columns:1fr auto;text-align:left;align-items:center;width:100%;padding:8px 10px;font-weight:400;line-height:1.35;}
+      .pick-row::after {content:'›';grid-column:2;grid-row:1/3;color:var(--teal-primary);font-size:20px;}
+      .pick-row small {color:var(--text-muted);font-size:12px;}
+      .pick-row span {grid-column:1;white-space:pre-line;overflow-wrap:anywhere;font-size:15px;}
+      .pick-row[aria-pressed=true],.pick-row:focus-visible,.pick-row:hover {background:var(--teal-dim);}
+      .pick-row[hidden],.pick-tools #phone-generate {display:none;}
+      .pick-options {display:flex;align-items:center;justify-content:space-between;gap:4px;}
+      .pick-options button {color:var(--teal-primary);}
+      .pick-tools .suggestions-header {margin:5px 0;}
+      .phone-dock {display:grid;flex-shrink:0;gap:6px;padding:6px 12px max(8px,env(safe-area-inset-bottom));border-top:1px solid var(--border-subtle);background:white;}
+      .composer-actions {display:flex;gap:6px;flex-wrap:wrap;}
+      .composer-actions button {border:1px solid var(--border-subtle);border-radius:18px;padding:5px 10px;color:var(--teal-primary);font-size:12px;}
+      .phone-compose {display:flex;align-items:flex-end;gap:8px;}
+      #phone-draft {min-width:0;flex:1;border:1px solid #b8c8c6;border-radius:14px;resize:none;padding:10px 12px;line-height:22px;font-size:16px;max-height:88px;}
+      #phone-send {background:var(--teal-primary);color:white;min-width:64px;border-radius:14px;}
+    @media(min-width:761px) {
+      .phone-dock {padding-inline:22px;}
+      .pick-row {padding:7px 10px;}
+    }
+    @media(max-height:550px) and (max-width:760px) {
+      .composer-actions button {min-height:34px;}
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Floating Toast Notifications -->
+  <div id="toast-container" aria-live="polite"></div>
+
+  <!-- MAIN APP INTERFACE -->
+  <div id="app-screen">
+    <!-- Header -->
+    <header>
+      <div class="header-brand">
+        <span class="logo-badge">R</span>
+        <span class="header-title">Reply · Telegram</span>
+      </div>
+
+      <div class="header-status-area">
+        <a id="btn-open-ai-settings" class="header-config" href="/settings/">Cài đặt</a>
+        <div class="status-pill">
+          <span id="header-status-dot" class="status-dot"></span>
+          <span id="header-status-text">Đang kết nối...</span>
+        </div>
+        <a id="header-vnc-link" class="vnc-link hidden" href="http://192.168.50.222:8791/vnc.html?autoconnect=1&amp;resize=scale" target="_blank" rel="noopener noreferrer">Đăng nhập qua VNC</a>
+        <div id="account-info" class="account-text"></div>
+      </div>
+    </header>
+
+    <!-- Workspace -->
+    <div class="main-workspace">
+<nav class="platform-nav" aria-label="Nền tảng"><a href="/">Telegram</a><a href="/zalo/">Zalo 1</a><a href="/zalo-2/">Zalo 2</a></nav>
+      <!-- Left Panel: Settings & Chat List -->
+      <aside class="panel-left">
+        <section id="zalo-connection" class="section-card hidden">
+          <h2 class="section-title">Kết nối Zalo</h2>
+          <p id="zalo-connection-status" role="status">Đang kiểm tra phiên…</p>
+          <img id="zalo-qr" class="hidden" alt="Mã QR đăng nhập Zalo" style="width:100%;max-width:180px;height:auto;margin:12px auto;display:block">
+          <button id="zalo-login" type="button" style="margin:10px 0">Tạo QR / Kết nối lại</button>
+          <p style="font-size:12px;color:var(--text-muted)">Mở Zalo trên điện thoại → Quét QR → Xác nhận đăng nhập. Phiên được lưu trên server để chạy nền.</p>
+          <p id="zalo-history-note" style="font-size:12px;color:var(--text-muted);margin-top:8px"></p>
+        </section>
+        <section id="threads-search" class="section-card hidden" style="flex-shrink:0;max-height:48%;overflow:auto">
+          <h2 class="section-title">Tìm bài bằng Threads API</h2>
+          <form id="threads-search-form" style="display:flex;gap:6px"><input id="threads-query" class="threads-target-input" type="search" maxlength="120" placeholder="Nhập từ khóa…" aria-label="Từ khóa Threads" required style="min-width:0"><button id="threads-search-submit" type="submit">Tìm</button></form>
+          <p id="threads-search-status" role="status" aria-live="polite" style="font-size:12px;margin:8px 0">Tick bài để AI tạo 3 gợi ý. Chỉ gửi khi anh bấm Gửi.</p>
+          <div id="threads-search-results"></div>
+          <button id="threads-search-more" type="button" class="hidden">Tải thêm kết quả</button>
+        </section>
+        <section id="threads-connection" class="section-card hidden">
+          <details id="connection-details"><summary class="section-title" id="threads-connection-title">Kết nối Threads</summary>
+          <div id="threads-api-credentials" class="hidden">
+            <p>Bình luận dùng API chính thức của Meta. API này chưa hỗ trợ tin nhắn riêng.</p>
+            <label for="threads-access-token">Threads access token do Meta cấp</label>
+            <input id="threads-access-token" class="threads-target-input" type="password" maxlength="8192" autocomplete="off" placeholder="Nhập token trực tiếp tại đây">
+            <button id="threads-connect-api" class="btn-secondary" type="button">Kết nối API Threads</button>
+            <p style="font-size:0.85rem;margin:8px 0">Cần các quyền threads_basic, threads_read_replies, threads_manage_replies và threads_content_publish để đọc và trả lời bình luận. Token được giữ trên server, không gửi tới AI.</p>
+            <a class="threads-login" href="https://developers.facebook.com/tools/explorer/" target="_blank" rel="noopener noreferrer">Mở Meta để cấp token Threads</a>
+          </div>
+          <p id="threads-connection-status" role="status">Đang kiểm tra phiên đăng nhập trên server…</p>
+          <a id="threads-browser-login" class="threads-login" href="http://192.168.50.222:8791/vnc.html?autoconnect=1&amp;resize=scale" target="_blank" rel="noopener noreferrer">Mở trình duyệt server để đăng nhập</a>
+          <label for="threads-target-url">Theo dõi bài viết, bình luận hoặc hội thoại</label>
+          <input id="threads-target-url" class="threads-target-input" type="url" placeholder="https://www.threads.com/@.../post/..." autocomplete="off">
+          <button type="button" id="threads-add-target" class="btn-secondary">Thêm vào danh sách</button>
+          <p id="threads-web-note" style="margin-top:10px;color:var(--text-muted);font-size:0.85rem">Theo dõi nội dung chữ hiển thị trên web. Gửi Threads đang chờ kiểm chứng trên tài khoản thật. Anh có thể tạo, sửa và sao chép gợi ý.</p>
+          </details>
+        </section>
+        <!-- Chats List Section -->
+        <section class="chats-section">
+          <div class="chats-heading"><div class="section-title">
+            <span id="list-section-title">Hộp thư</span>
+            <span id="chat-count-badge" style="font-size: 0.8rem; color: var(--text-muted); font-weight: 400;">0 cuộc trò chuyện</span>
+          </div>
+
+          <p>Chọn hội thoại để xem và trả lời</p>
+          <button id="open-needs-reply" type="button" class="btn-secondary">Cần anh trả lời</button>
+          <div id="zalo-phone-sync" class="hidden" style="margin-top:8px">
+            <label for="zalo-sync-days">Tin cũ</label>
+            <select id="zalo-sync-days" disabled><option value="7">7 ngày</option><option value="30">30 ngày</option><option value="90">90 ngày</option></select>
+            <button id="zalo-phone-sync-start" type="button" class="btn-secondary" disabled>Đồng bộ từ điện thoại</button>
+            <p id="zalo-phone-sync-status" role="status" style="margin-top:4px">Nhập tin chữ của chat riêng.</p>
+          </div></div>
+          <div id="chat-list" class="chat-list-container">
+            <div class="empty-chat-list">Đang đồng bộ danh sách hội thoại...</div>
+          </div>
+        </section>
+        <div class="inbox-footer"><span id="watch-save-status" role="status" aria-live="polite">Tick hoặc bỏ tick để tự lưu. Chỉ chat bật Tự chat mới được tự gửi.</span><button id="restore-chats" class="btn-secondary hidden" type="button">Khôi phục hội thoại đã xóa</button></div>
+      </aside>
+
+      <!-- Right Panel: Message Reader & Reply Suggestions -->
+      <main class="panel-right">
+        <section id="threads-hub" class="threads-hub hidden" aria-label="Không gian Threads">
+          <div class="threads-hub-top"><h1>Threads</h1><a id="threads-own-profile" class="threads-profile hidden" target="_blank" rel="noopener noreferrer">Mở trang cá nhân ↗</a></div>
+          <p id="threads-hub-description" class="threads-hub-copy"></p>
+          <nav class="threads-tabs hidden" aria-label="Nội dung Threads"><a href="/threads/">Bảng tin</a><a href="/threads/?view=comments" aria-current="page">Bình luận bài viết</a></nav>
+          <div class="threads-summary"><span id="threads-summary-account">Đang kết nối</span><span id="threads-summary-count">Đang đồng bộ</span><span id="threads-summary-watched">AI theo dõi: 0</span></div>
+        </section>
+        <!-- AI Settings Section -->
+        <section class="section-card ai-config" hidden>
+          <div id="ai-settings">
+
+          <!-- Model selector & reload -->
+          <div class="form-group" style="margin-bottom: 8px;">
+            <div class="model-fields"><div><label for="model-select">Mô hình chính (LLM)</label>
+            <div class="model-row">
+              <select id="model-select" class="model-select">
+                <option value="">Đang tải mô hình...</option>
+              </select>
+              <button type="button" id="btn-reload-models" class="btn-icon" title="Tải lại danh sách mô hình" aria-label="Tải lại danh sách mô hình">
+                &#8635;
+              </button>
+            </div>
+            </div><div><label for="backup-model-select">Mô hình dự phòng (không bắt buộc)</label>
+            <select id="backup-model-select" class="model-select" aria-label="Mô hình dự phòng"><option value="">Không dùng dự phòng</option></select>
+            </div></div><div id="model-error" class="model-error-text hidden"></div>
+          </div>
+
+          <!-- Selectable style cards -->
+          <div class="form-group" style="margin-bottom: 8px;">
+            <label>Phong cách phản hồi (chọn tối đa 6)</label>
+            <div class="style-cards-grid" role="group" aria-label="Phong cách phản hồi">
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-natural" value="natural" checked>
+                <label for="style-natural" class="style-card-label">
+                  <div class="style-name">
+                    <span>Tự nhiên</span>
+                    <span>🌿</span>
+                  </div>
+                  <div class="style-desc">Gần gũi, đời thường, thân thiện</div>
+                </label>
+              </div>
+
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-genz" value="genz">
+                <label for="style-genz" class="style-card-label">
+                  <div class="style-name">
+                    <span>Gen Z</span>
+                    <span>⚡</span>
+                  </div>
+                  <div class="style-desc">Bắt trend, tươi trẻ, năng động</div>
+                </label>
+              </div>
+
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-polite" value="polite">
+                <label for="style-polite" class="style-card-label">
+                  <div class="style-name">
+                    <span>Lịch sự</span>
+                    <span>🤝</span>
+                  </div>
+                  <div class="style-desc">Trang trọng, nhã nhặn, tôn trọng</div>
+                </label>
+              </div>
+
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-funny" value="funny">
+                <label for="style-funny" class="style-card-label">
+                  <div class="style-name">
+                    <span>Hài hước</span>
+                    <span>😄</span>
+                  </div>
+                  <div class="style-desc">Dí dỏm, thông minh, vui vẻ</div>
+                </label>
+              </div>
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-concise" value="concise">
+                <label for="style-concise" class="style-card-label"><div class="style-name"><span>Ngắn gọn</span><span>✂️</span></div><div class="style-desc">Đi thẳng vào ý chính</div></label>
+              </div>
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-warm" value="warm">
+                <label for="style-warm" class="style-card-label"><div class="style-name"><span>Ấm áp</span><span>☀️</span></div><div class="style-desc">Thân tình, gần gũi</div></label>
+              </div>
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-empathetic" value="empathetic">
+                <label for="style-empathetic" class="style-card-label"><div class="style-name"><span>Đồng cảm</span><span>💛</span></div><div class="style-desc">Lắng nghe và thấu hiểu</div></label>
+              </div>
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-comforting" value="comforting">
+                <label for="style-comforting" class="style-card-label"><div class="style-name"><span>An ủi</span><span>🫂</span></div><div class="style-desc">Vỗ về, không phán xét</div></label>
+              </div>
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-storytelling" value="storytelling">
+                <label for="style-storytelling" class="style-card-label"><div class="style-name"><span>Kể chuyện</span><span>📖</span></div><div class="style-desc">Dẫn chuyện ngắn, tự nhiên</div></label>
+              </div>
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-tactful_praise" value="tactful_praise">
+                <label for="style-tactful_praise" class="style-card-label"><div class="style-name"><span>Khen khéo</span><span>✨</span></div><div class="style-desc">Tinh tế, vừa đủ, có căn cứ</div></label>
+              </div>
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-debate" value="debate">
+                <label for="style-debate" class="style-card-label"><div class="style-name"><span>Tranh luận · Cãi</span><span>💬</span></div><div class="style-desc">Phản biện có lý, không công kích</div></label>
+              </div>
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-confident" value="confident">
+                <label for="style-confident" class="style-card-label"><div class="style-name"><span>Tự tin</span><span>💪</span></div><div class="style-desc">Rõ ràng, chủ động</div></label>
+              </div>
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-flirty" value="flirty">
+                <label for="style-flirty" class="style-card-label"><div class="style-name"><span>Thả thính nhẹ</span><span>😉</span></div><div class="style-desc">Tinh nghịch, duyên dáng</div></label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Enable AI & Concise Disclosure -->
+          <label class="checkbox-wrap">
+            <input type="checkbox" id="ai-enabled-checkbox" checked>
+            <span class="checkbox-label">Tự tạo gợi ý nền cho chat được theo dõi (24/7)</span>
+          </label>
+
+          <div class="disclosure-box">
+            <strong>Tự chat:</strong> Chỉ chat được đánh dấu “Tự chat” mới tự gửi gợi ý đầu tiên khi có tin nhắn mới đến; backend áp dụng độ trễ và giới hạn. Chat chỉ được theo dõi thì chỉ nhận gợi ý.
+          </div>
+          <div class="disclosure-box" style="margin-top:4px;">
+            Chat theo dõi im lặng 24 giờ cũng được gợi ý gợi chuyện để anh duyệt gửi.
+          </div>
+
+          <button type="button" id="btn-save-settings" class="btn-primary">
+            Lưu cài đặt
+          </button>
+          </div>
+        </section>
+
+
+        <!-- Placeholder when no chat is selected -->
+        <div id="no-chat-view" class="no-chat-selected">
+          <div style="font-size: 2.5rem; margin-bottom: 12px; opacity: 0.6;">💬</div>
+          <h2 style="font-size: 1.2rem; color: var(--text-main); margin-bottom: 6px;">Chưa chọn hội thoại</h2>
+          <p>Vui lòng chọn một cuộc trò chuyện từ cột bên trái để xem nội dung và gợi ý phản hồi.</p>
+        </div>
+
+        <!-- Active Chat View -->
+        <div id="active-chat-view" class="chat-active-container hidden">
+          <!-- Chat Reader Header -->
+          <div class="chat-reader-header"><button id="btn-back-inbox" class="mobile-back" type="button" aria-label="Quay lại hộp thư">‹</button>
+            <div class="chat-title-group">
+              <div id="active-chat-name" class="chat-title-text">Hội thoại</div>
+              <div id="active-chat-meta" class="chat-meta-text">ID: --</div>
+              <div id="send-recipient" class="chat-meta-text">Chọn hội thoại để gửi</div>
+            </div>
+
+            <button class="phone-only" type="button" id="phone-chat-info" aria-label="Chi tiết hội thoại" aria-controls="contact-panel chat-warning-banner" aria-expanded="false">•••</button>
+            <div class="chat-actions-group">
+              <span id="active-chat-status-badge" class="status-pill" style="font-size: 0.78rem;">Sẵn sàng</span>
+            </div>
+          </div>
+
+          <!-- Background generation settings notice; manual generation remains available. -->
+          <div id="chat-warning-banner" class="chat-warning-banner hidden">
+            <span>⚠️</span>
+            <span id="chat-warning-text">Tự tạo gợi ý nền cần bật và theo dõi chat này. Bạn vẫn có thể tạo gợi ý thủ công.</span>
+            <a id="banner-vnc-link" class="vnc-link hidden" href="http://192.168.50.222:8791/vnc.html?autoconnect=1&amp;resize=scale" target="_blank" rel="noopener noreferrer">Đăng nhập qua VNC</a>
+          </div>
+
+          <details class="personal-tools" id="contact-panel">
+            <summary>Bộ nhớ &amp; giọng riêng cho người này</summary>
+            <p>Ghi chú tách riêng theo tài khoản và hội thoại. Dữ liệu này được dùng khi tạo gợi ý AI.</p>
+            <fieldset id="contact-fields" disabled style="border:0;padding:0;min-width:0">
+              <div class="contact-fields">
+                <label>Anh tự xưng<input id="contact-self_pronoun" maxlength="40" placeholder="Ví dụ: tôi"></label>
+                <label>Anh gọi người này<input id="contact-other_pronoun" maxlength="40" placeholder="Ví dụ: ông"></label>
+                <label class="contact-wide">Quan hệ<input id="contact-relationship" maxlength="200" placeholder="Bạn thân, đồng nghiệp..."></label>
+                <label class="contact-wide">Thông tin cần nhớ<textarea id="contact-facts" rows="2" maxlength="1500" placeholder="Chỉ ghi thông tin đã biết"></textarea></label>
+                <label class="contact-wide">Chuyện đang dang dở<textarea id="contact-open_topics" rows="2" maxlength="1500" placeholder="Ví dụ: đang chuẩn bị phỏng vấn; hỏi thăm khi phù hợp"></textarea></label>
+              </div>
+              <label><input type="checkbox" id="contact-learn_edits"> Học cách nói từ gợi ý anh sửa rồi gửi thành công</label>
+              <div class="contact-actions"><button type="button" id="contact-save" class="btn-secondary">Lưu bộ nhớ</button><button type="button" id="contact-reset" class="btn-secondary">Đặt lại bộ nhớ &amp; mẫu đã học</button></div>
+            </fieldset>
+            <p id="contact-status" role="status" aria-live="polite"></p>
+            <div id="contact-examples" aria-label="Các mẫu đã học"></div>
+          </details>
+
+          <!-- Messages Stream -->
+          <div id="chat-messages-stream" class="message-history-pane">
+            <div id="chat-message-items"></div>
+
+
+            <!-- Reply Suggestions Section -->
+            <div class="suggestions-pane" id="suggestion-list">
+              <div class="suggestions-header">
+                <h3>Gợi ý trả lời từ AI</h3>
+                <span class="chat-meta-text">Sửa trực tiếp trước khi gửi</span>
+                <button type="button" id="btn-generate-replies" class="btn-generate" disabled><span>⚡</span><span>Tạo gợi ý</span></button>
+                <button type="button" id="btn-rewrite-replies" class="btn-secondary" disabled title="Tạo phương án khác cho cả ba gợi ý hiện tại">Tạo lại cả 3</button>
+              </div>
+
+              <label class="intent-label" for="reply-intent">Ý anh muốn nói (không bắt buộc)
+                <input id="reply-intent" maxlength="500" placeholder="Ví dụ: từ chối nhẹ nhưng vẫn muốn nói chuyện tiếp">
+              </label>
+              <p id="draft-status" role="status" aria-live="polite" class="hidden" style="font-size:13px;color:var(--text-muted);padding:8px 0"></p>
+              <div class="suggestions-grid">
+                <!-- Suggestion 1 -->
+                <div class="reply-card">
+                  <div class="reply-card-header">
+                    <span class="reply-label" title="Tiếp nối ý đối phương, không đồng ý máy móc">1 · Tiếp nối</span>
+                    <button type="button" id="btn-rewrite-1" class="btn-copy btn-rewrite-card" aria-label="Tạo lại gợi ý 1" disabled>Tạo lại</button>
+                    <button type="button" id="btn-copy-1" class="btn-copy">Sao chép</button>
+                    <button type="button" id="btn-send-1" class="btn-copy btn-send" disabled>Gửi</button>
+                  </div>
+                  <textarea id="reply-textarea-1" aria-label="Sửa gợi ý 1" class="reply-textarea" rows="2" maxlength="2000" placeholder="Gợi ý phản hồi 1..."></textarea><div class="quick-actions" aria-label="Chỉnh nhanh gợi ý 1"><button type="button" class="btn-copy" data-reply="0" data-action="tease" disabled>Trêu nhẹ</button></div>
+                </div>
+
+                <!-- Suggestion 2 -->
+                <div class="reply-card">
+                  <div class="reply-card-header">
+                    <span class="reply-label" title="Một góc nhìn khác hoặc phản biện phù hợp ngữ cảnh">2 · Phản biện</span>
+                    <button type="button" id="btn-rewrite-2" class="btn-copy btn-rewrite-card" aria-label="Tạo lại gợi ý 2" disabled>Tạo lại</button>
+                    <button type="button" id="btn-copy-2" class="btn-copy">Sao chép</button>
+                    <button type="button" id="btn-send-2" class="btn-copy btn-send" disabled>Gửi</button>
+                  </div>
+                  <textarea id="reply-textarea-2" aria-label="Sửa gợi ý 2" class="reply-textarea" rows="2" maxlength="2000" placeholder="Gợi ý phản hồi 2..."></textarea><div class="quick-actions" aria-label="Chỉnh nhanh gợi ý 2"><button type="button" class="btn-copy" data-reply="1" data-action="tease" disabled>Trêu nhẹ</button></div>
+                </div>
+
+                <!-- Suggestion 3 -->
+                <div class="reply-card">
+                  <div class="reply-card-header">
+                    <span class="reply-label" title="Liên tưởng hoặc mở chuyện mới có liên hệ">3 · Sáng tạo</span>
+                    <button type="button" id="btn-rewrite-3" class="btn-copy btn-rewrite-card" aria-label="Tạo lại gợi ý 3" disabled>Tạo lại</button>
+                    <button type="button" id="btn-copy-3" class="btn-copy">Sao chép</button>
+                    <button type="button" id="btn-send-3" class="btn-copy btn-send" disabled>Gửi</button>
+                  </div>
+                  <textarea id="reply-textarea-3" aria-label="Sửa gợi ý 3" class="reply-textarea" rows="2" maxlength="2000" placeholder="Gợi ý phản hồi 3..."></textarea><div class="quick-actions" aria-label="Chỉnh nhanh gợi ý 3"><button type="button" class="btn-copy" data-reply="2" data-action="tease" disabled>Trêu nhẹ</button></div>
+                </div>
+              </div>
+              <div class="pick-options"><strong id="phone-picks">Gợi ý</strong><button type="button" id="phone-generate">Tạo gợi ý</button><button type="button" id="phone-pick-tools" aria-expanded="false">Tùy chọn</button></div>
+            </div>
+          </div>
+          <div class="phone-dock">
+            <div class="composer-actions" role="group" aria-label="Chỉnh nhanh gợi ý đã chọn" title="Chọn một gợi ý để chỉnh nhanh">
+              <button type="button" data-compose-action="natural" disabled>Bớt văn mẫu</button>
+              <button type="button" data-compose-action="shorter" disabled>Ngắn hơn</button>
+              <button type="button" data-compose-action="direct" disabled>Nói thẳng</button>
+            </div>
+            <div class="phone-compose"><textarea id="phone-draft" rows="1" maxlength="2000" aria-label="Tin nhắn" placeholder="Nhập tin nhắn…"></textarea><button type="button" id="phone-send" disabled>Gửi</button></div>
+          </div>
+        </div>
+      </main>
+      <section id="settings-page" class="settings-page-container" hidden aria-labelledby="settings-title">
+        <a id="settings-back" href="/">← Quay lại hộp thư</a>
+        <h1 id="settings-title">Cài đặt</h1>
+        <p id="settings-account-note">Cài đặt AI áp dụng riêng cho tài khoản đang chọn.</p>
+        <div id="settings-form-home"></div>
+      </section>
+    </div>
+  </div>
+
+  <dialog id="needs-reply-dialog" aria-labelledby="needs-reply-title">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+      <h2 id="needs-reply-title">Cần anh trả lời</h2><button id="close-needs-reply" type="button" class="btn-secondary">Đóng</button>
+    </div>
+    <p style="font-size:.82rem;color:var(--text-muted);margin:8px 0">Telegram · Zalo 1 · Zalo 2</p>
+    <p id="needs-reply-status" role="status"></p><div id="needs-reply-list"></div>
+  </dialog>
+
+  <dialog id="delete-chat-dialog" aria-labelledby="delete-chat-title" aria-describedby="delete-chat-note">
+    <h2 id="delete-chat-title">Xóa hội thoại khỏi app?</h2>
+    <p id="delete-chat-name" style="overflow-wrap:anywhere;margin:12px 0"></p>
+    <p id="delete-chat-note">Tắt theo dõi và Tự chat cho hội thoại này. Tin nhắn trên nền tảng vẫn giữ nguyên. Anh có thể khôi phục trong app.</p>
+    <div style="display:flex;justify-content:flex-end;gap:12px;margin-top:18px"><button id="delete-chat-cancel" class="btn-secondary" type="button">Hủy</button><button id="delete-chat-confirm" type="button" style="background:#b42318">Xóa khỏi app</button></div>
+  </dialog>
+  <script src="/auth/client.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      // -------------------------------------------------------------
+      // Global App State
+      // -------------------------------------------------------------
+      var pollTimer = null;
+      var isPolling = false;
+      var manualPollPending = false;
+
+      var isZaloSecond = window.location.pathname.startsWith('/zalo-2');
+      var isZalo = window.location.pathname.startsWith('/zalo');
+      var isThreadsInbox = window.location.pathname.startsWith('/threads-inbox');
+      var isThreads = window.location.pathname.startsWith('/threads');
+      var isThreadsAPI = isThreads && !isThreadsInbox;
+      var apiPrefix = isZalo ? (isZaloSecond ? '/zalo-2' : '/zalo') : isThreadsInbox ? '/threads-inbox' : (isThreadsAPI ? '/threads' : '');
+      var linkedChat = Number(new URLSearchParams(window.location.search).get('chat'));
+      if (!Number.isSafeInteger(linkedChat) || linkedChat === 0 || isThreads) linkedChat = null;
+      document.getElementById('open-needs-reply').classList.toggle('hidden', isThreads);
+      var platformName = isZalo ? (isZaloSecond ? 'Zalo 2' : 'Zalo 1') : isThreadsAPI ? 'Threads · Tìm bài & bình luận' : (isThreadsInbox ? 'Threads · Tin nhắn' : 'Telegram');
+      if (isThreads) {
+        document.body.classList.add('threads-page');
+        document.getElementById('threads-hub').classList.remove('hidden');
+        if (isThreadsInbox) document.querySelector('.threads-tabs').classList.add('hidden');
+        document.getElementById('threads-hub-description').textContent = isThreadsAPI ? 'Tìm bài theo từ khóa, chọn bài và duyệt 3 cách bình luận bằng API.' : 'Đọc lại hội thoại, bắt đúng mạch chuyện và soạn lời nhắn tự nhiên.';
+        document.getElementById('list-section-title').textContent = isThreadsAPI ? 'Bài đã chọn' : 'Tin nhắn riêng';
+        document.querySelector('.chats-heading p').textContent = isThreadsAPI ? 'Chọn bài để sửa và gửi một trong 3 gợi ý' : 'Chọn người để xem tin cũ và gợi ý mới';
+        document.querySelector('#no-chat-view h2').textContent = isThreadsAPI ? 'Một câu trả lời, đúng chất anh' : 'Tiếp nối câu chuyện';
+        document.querySelector('#no-chat-view > p').textContent = isThreadsAPI ? 'Nhập từ khóa bên trái, tick bài muốn bình luận để nhận 3 gợi ý. Anh sửa và chọn Gửi khi sẵn sàng.' : 'Chọn hội thoại bên trái để đọc tin cũ, sửa hoặc sao chép ba gợi ý AI.';
+        var steps = document.createElement('div'); steps.className = 'threads-start-steps';
+        (isThreadsAPI ? ['01 · Kết nối token có quyền tìm kiếm Threads API.', '02 · Nhập từ khóa, tick bài để tạo 3 gợi ý bình luận.', '03 · Sửa hoặc tạo lại từng gợi ý, rồi bấm Gửi để bình luận công khai.'] : ['01 · Đăng nhập tài khoản qua trình duyệt server một lần.', '02 · Mở hội thoại để xem lịch sử và gợi ý theo ngữ cảnh.', '03 · Sửa, tạo lại hoặc sao chép lời nhắn để gửi trên Threads.']).forEach(function (text) { var step = document.createElement('p'); step.textContent = text; steps.appendChild(step); });
+        document.getElementById('no-chat-view').appendChild(steps);
+        document.title = isThreadsAPI ? 'Threads · Tìm bài & bình luận AI' : 'Trợ lý tin nhắn Threads';
+        document.querySelector('.header-title').textContent = 'Reply · ' + platformName;
+        document.querySelector('.logo-badge').textContent = '@';
+        document.getElementById('threads-connection').classList.remove('hidden');
+        document.querySelector('.disclosure-box').textContent = isThreadsAPI ? 'Tìm bài bằng API, tick để tạo 3 gợi ý. Bình luận công khai chỉ được gửi khi anh bấm Gửi.' : 'Inbox dùng phiên web trên server. Tự gửi đang chờ kiểm chứng.';
+        document.getElementById('threads-connection-title').textContent = 'Kết nối ' + platformName;
+        if (isThreadsAPI) {
+          document.getElementById('threads-search').classList.remove('hidden');
+          document.getElementById('watch-save-status').textContent = 'Tick bài để tạo 3 gợi ý. Chỉ đăng bình luận khi anh chọn Gửi.';
+          ['threads-target-url','threads-add-target'].forEach(function (id) { document.getElementById(id).classList.add('hidden'); });
+          document.querySelector('label[for="threads-target-url"]').classList.add('hidden');
+          document.getElementById('threads-api-credentials').classList.remove('hidden');
+          document.getElementById('threads-browser-login').classList.add('hidden');
+          document.getElementById('threads-web-note').textContent = 'Tìm bài cần quyền threads_keyword_search được Meta duyệt. Đăng bình luận cần threads_content_publish. Không dùng phiên web.';
+        }
+        if (isThreadsInbox) {
+          document.querySelector('label[for="threads-target-url"]').textContent = 'Thêm hội thoại tin nhắn Threads';
+          document.getElementById('threads-target-url').placeholder = 'https://www.threads.com/messages/t/...';
+          document.getElementById('threads-web-note').textContent = 'Đọc tin cũ và tạo gợi ý theo văn phong của anh. Hiện anh sửa, sao chép rồi gửi trên Threads.';
+          document.querySelector('.inbox-footer').firstChild.textContent = 'AI chạy nền cho các hội thoại anh theo dõi. ';
+        }
+      }
+      if (isZalo) {
+        document.title = 'Trợ lý phản hồi ' + platformName;
+        document.querySelector('.header-title').textContent = 'Reply · ' + platformName;
+        document.querySelector('#zalo-connection h2').textContent = 'Kết nối ' + platformName;
+        document.querySelector('.logo-badge').textContent = 'Z';
+        document.getElementById('zalo-phone-sync').classList.remove('hidden');
+        document.getElementById('zalo-phone-sync-start').addEventListener('click', function () {
+          var button = this;
+          button.disabled = true;
+          document.getElementById('zalo-phone-sync-status').textContent = 'Đang gửi yêu cầu đến điện thoại…';
+          var days = document.getElementById('zalo-sync-days');
+          days.disabled = true;
+          apiFetch('/api/sync-phone', {method:'POST',body:{days:Number(days.value)}})
+            .catch(function (err) { showToast(err.message, 'error'); })
+            .finally(pollTick);
+        });
+        document.querySelector('.disclosure-box').textContent = 'API Zalo chạy nền trên server. Chỉ chat anh bật Tự chat và lưu mới được tự gửi. Tin cũ không kích hoạt tự gửi.';
+        document.querySelector('#no-chat-view > p').textContent = 'Chọn hội thoại để đọc tin nhắn và bật Theo dõi để AI tự gợi ý khi có tin mới.';
+      }
+      document.getElementById('zalo-login').addEventListener('click', function () {
+        var button = this; button.disabled = true;
+        apiFetch('/api/login', {method:'POST',body:{}})
+          .then(function () { pollTick(); })
+          .catch(function (err) { button.disabled = false; showToast(err.message, 'error'); });
+      });
+      var threadsSearchQuery = '', threadsSearchCursor = '', threadsSearchBusy = false;
+      async function searchThreads(more) {
+        if (threadsSearchBusy) return;
+        threadsSearchBusy = true;
+        var status = document.getElementById('threads-search-status');
+        document.getElementById('threads-search-submit').disabled = true;
+        document.getElementById('threads-search-more').disabled = true;
+        status.textContent = 'Đang tìm bằng Threads API…';
+        if (!more) { threadsSearchQuery = document.getElementById('threads-query').value.trim(); threadsSearchCursor = ''; }
+        try {
+          var data = await apiFetch('/api/search',{method:'POST',body:{query:threadsSearchQuery,cursor:more ? threadsSearchCursor : ''}});
+          var results = document.getElementById('threads-search-results');
+          if (!more) results.replaceChildren();
+          data.posts.forEach(function(post) {
+            if (!/^\d{1,100}$/.test(post.id)) return;
+            var card = document.createElement('article'); card.style.cssText='border-top:1px solid #e4e9f2;padding:10px 0;overflow-wrap:anywhere';
+            var label = document.createElement('label'), checkbox = document.createElement('input'); checkbox.type='checkbox';checkbox.checked=post.selected === true;
+            var caption = document.createElement('span');caption.textContent=' @'+post.author+' · Tạo3 gợi ý';label.append(checkbox,caption);
+            var text = document.createElement('p');text.textContent=post.text;text.style.cssText='white-space:pre-wrap;font-size:12px;margin:6px 0';
+            var note = document.createElement('p');note.style.fontSize='12px';note.setAttribute('role','status');
+            var original = document.createElement('a');original.textContent='Mở bài gốc ↗';original.href=post.url;original.target='_blank';original.rel='noopener noreferrer';
+            checkbox.addEventListener('change',async function() {
+              var selected=checkbox.checked;checkbox.disabled=true;note.textContent=selected?'Đang chọn bài và tạo gợi ý…':'Đang bỏ chọn…';
+              try {
+                var target=await apiFetch('/api/search/'+(selected?'select':'deselect'),{method:'POST',body:{post_id:post.id}});
+                settingsLoadedOnce=false;
+                if(selected) {selectChat(target.chat_id,target.name);note.textContent=target.generation_error || 'Đã có 3 gợi ý. Bấm tên bài để xem và duyệt gửi.';}
+                else note.textContent='Đã bỏ chọn · dừng tạo gợi ý nền.';
+                pollTick();
+              } catch(error) {checkbox.checked=!selected;note.textContent=error.message;}
+              finally {checkbox.disabled=false;}
+            });
+            card.append(label,text,original,note);results.appendChild(card);
+          });
+          threadsSearchCursor=data.cursor || '';
+          document.getElementById('threads-search-more').classList.toggle('hidden',!threadsSearchCursor);
+          status.textContent=data.posts.length ? 'Tick bài để tạo 3 gợi ý bình luận.' : 'Không có kết quả. Thử từ khóa khác.';
+        } catch(error) {status.textContent=error.message;}
+        finally {threadsSearchBusy=false;document.getElementById('threads-search-submit').disabled=false;document.getElementById('threads-search-more').disabled=false;}
+      }
+      document.getElementById('threads-search-form').addEventListener('submit',function(event){event.preventDefault();searchThreads(false);});
+      document.getElementById('threads-search-more').addEventListener('click',function(){searchThreads(true);});
+      var settingsLoadedOnce = false;
+      var clientWatchedSet = new Set();
+      var clientAutoChatSet = new Set();
+      var selectedStyleOrder = ['natural'];
+      var currentConfig = {
+        model: '',
+        backup_model: '',
+        style: 'natural',
+        styles: ['natural'],
+        enabled: true,
+        watched: [],
+        auto_chats: []
+      };
+
+      var activeChatId = null;
+      var telegramConnected = false;
+      var threadsRateLimited = false;
+      var threadsRetryUntil = 0;
+      var threadsLoginRequired = false;
+      var threadsConnectionError = "";
+      var chatRequestSeq = 0;
+      var lastChatVersion = null;
+      var latestContextVersion = null;
+      var lastRepliesSignature = '';
+      var sendPending = false;
+      var aiPending = false;
+      var sendSupported = !isThreadsInbox;
+      var singleRewrite = null;
+      var replyRequestEpoch = 0;
+      var lastChatListSignature = '';
+
+      // -------------------------------------------------------------
+      // DOM Elements Cache
+      // -------------------------------------------------------------
+
+      var headerStatusDot = document.getElementById('header-status-dot');
+      var headerStatusText = document.getElementById('header-status-text');
+      var accountInfo = document.getElementById('account-info');
+
+      var modelSelect = document.getElementById('model-select');
+      var backupModelSelect = document.getElementById('backup-model-select');
+      var btnReloadModels = document.getElementById('btn-reload-models');
+      var modelErrorElem = document.getElementById('model-error');
+
+      var aiEnabledCheckbox = document.getElementById('ai-enabled-checkbox');
+      document.getElementById('threads-connect-api').addEventListener('click', function () {
+        var button = this;
+        var field = document.getElementById('threads-access-token');
+        var accessToken = field.value.trim();
+        if (!accessToken) return;
+        button.disabled = true;
+        apiFetch('/api/connection', {method:'POST', body:{access_token:accessToken}})
+          .then(function () { field.value = ''; settingsLoadedOnce = false; pollTick(); showToast('Đã kết nối API Threads.', 'success'); })
+          .catch(function (err) { showToast(err.message, 'error'); })
+          .then(function () { button.disabled = false; });
+      });
+      document.getElementById('threads-add-target').addEventListener('click', function () {
+        var button = this;
+        var input = document.getElementById('threads-target-url');
+        if (!input.value.trim()) return;
+        button.disabled = true;
+        apiFetch('/api/targets', {method:'POST', body:{url:input.value.trim()}})
+          .then(function () { input.value = ''; settingsLoadedOnce = false; pollTick(); showToast('Đã thêm mục Threads.', 'success'); })
+          .catch(function (err) { showToast(err.message, 'error'); })
+          .then(function () { button.disabled = false; });
+      });
+      var btnSaveSettings = document.getElementById('btn-save-settings');
+      var isSettingsPage = /\/settings\/?$/.test(window.location.pathname);
+      var aiConfig = document.querySelector('.ai-config');
+      document.getElementById('settings-form-home').appendChild(aiConfig);
+      document.getElementById('btn-open-ai-settings').href = '/settings/';
+      document.getElementById('settings-back').href = (apiPrefix || '') + '/';
+      if (isSettingsPage) {
+        document.body.classList.add('settings-page');
+        document.getElementById('settings-page').hidden = false;
+        aiConfig.hidden = false;
+        document.title = 'Cài đặt chung';
+        document.querySelector('.header-title').textContent = 'Reply · Cài đặt';
+        document.getElementById('settings-title').textContent = 'Cài đặt chung';
+        document.getElementById('settings-account-note').textContent = 'Áp dụng cho Telegram, Zalo 1 và Zalo 2. Theo dõi, Tự chat và bộ nhớ vẫn riêng từng hội thoại.';
+
+      }
+      function placeSettingsButton() {
+        var target = window.matchMedia('(max-width:760px)').matches && document.body.classList.contains('chat-open')
+          ? document.querySelector('.chat-reader-header') : document.querySelector('.header-status-area');
+        target.appendChild(document.getElementById('btn-open-ai-settings'));
+      }
+      window.addEventListener('resize', placeSettingsButton);
+      document.querySelectorAll('.platform-nav a').forEach(function (a) { if (a.getAttribute('href') === (apiPrefix || '') + (isSettingsPage ? '/settings/' : '/')) a.setAttribute('aria-current', 'page'); });
+      document.getElementById('btn-back-inbox').addEventListener('click', function () { document.body.classList.remove('chat-open'); placeSettingsButton(); });
+
+      var chatCountBadge = document.getElementById('chat-count-badge');
+      var chatListContainer = document.getElementById('chat-list');
+
+      var noChatView = document.getElementById('no-chat-view');
+      var activeChatView = document.getElementById('active-chat-view');
+      var activeChatName = document.getElementById('active-chat-name');
+      var activeChatMeta = document.getElementById('active-chat-meta');
+      var activeChatStatusBadge = document.getElementById('active-chat-status-badge');
+      var btnGenerateReplies = document.getElementById('btn-generate-replies');
+      var btnRewriteReplies = document.getElementById('btn-rewrite-replies');
+      var chatWarningBanner = document.getElementById('chat-warning-banner');
+      var chatWarningText = document.getElementById('chat-warning-text');
+      var chatMessagesStream = document.getElementById('chat-messages-stream');
+      var messageItems = document.getElementById('chat-message-items');
+      var sendRecipient = document.getElementById('send-recipient');
+
+      var replyTextarea1 = document.getElementById('reply-textarea-1');
+      var replyTextarea2 = document.getElementById('reply-textarea-2');
+      var replyTextarea3 = document.getElementById('reply-textarea-3');
+      var btnCopy1 = document.getElementById('btn-copy-1');
+      var btnCopy2 = document.getElementById('btn-copy-2');
+      var btnCopy3 = document.getElementById('btn-copy-3');
+      var replyTextareas = [replyTextarea1, replyTextarea2, replyTextarea3];
+      if (isThreadsAPI) replyTextareas.forEach(function (textarea) { textarea.maxLength = 500; });
+      var copyButtons = [btnCopy1, btnCopy2, btnCopy3];
+      var sendButtons = [1, 2, 3].map(function (i) { return document.getElementById('btn-send-' + i); });
+      var rewriteButtons = [1, 2, 3].map(function (i) { return document.getElementById('btn-rewrite-' + i); });
+      var mobileComposer = document.getElementById('phone-draft');
+      var mobileSend = document.getElementById('phone-send');
+      var mobilePicks = document.getElementById('phone-picks');
+      var mobileTools = document.getElementById('phone-pick-tools');
+      var mobileSource = null;
+      var mobileRows = replyTextareas.map(function (field, i) {
+        var button = document.createElement('button');button.type='button';button.className='pick-row';
+        var label=document.createElement('small');label.textContent=['Tiếp nối','Góc khác','Sáng tạo'][i];
+        button.append(label,document.createElement('span'));
+        button.addEventListener('click', function(){ chooseMobileReply(i); });
+        field.parentElement.prepend(button);
+        return button;
+      });
+      function sizeMobileDraft() {
+        mobileComposer.style.height='auto';
+        if(mobileComposer.offsetWidth) mobileComposer.style.height=Math.min(88, mobileComposer.scrollHeight+2)+'px';
+      }
+      function chooseMobileReply(index) {
+        var value=replyTextareas[index].value;
+        if(sendPending || !value.trim()) return;
+        if(mobileComposer.value.trim() && mobileComposer.value!==value && mobileComposer.value!==mobileSource?.text &&
+           !window.confirm('Thay nội dung anh đang soạn bằng gợi ý này?')) return;
+        mobileComposer.value=value;
+        mobileSource={index:index,text:value,version:lastChatVersion,signature:lastRepliesSignature};
+        sizeMobileDraft();updateChatWarningState();
+      }
+      function mobileSourceIndex() {
+        return mobileSource && mobileSource.version!=null && mobileSource.version===latestContextVersion &&
+          mobileSource.version===lastChatVersion && mobileSource.signature===lastRepliesSignature &&
+          mobileSource.text===replyTextareas[mobileSource.index].value ? mobileSource.index : null;
+      }
+      function syncMobileComposer() {
+        var count=0, selected=mobileSourceIndex();
+        mobileRows.forEach(function(button,i){
+          var text=replyTextareas[i].value;
+          button.hidden=!text.trim();button.disabled=sendPending || !text.trim();
+          button.setAttribute('aria-pressed',String(selected===i));
+          if(text.trim()) count++;
+          if(button.lastChild.textContent!==text) button.lastChild.textContent=text;
+        });
+        mobilePicks.textContent=count?'✧ '+count+' gợi ý':'✧ Gợi ý';
+        composerActions.forEach(function(button){button.disabled=selected===null || rewriteButtons[selected].disabled || !mobileComposer.value.trim();});
+        mobileComposer.readOnly=sendPending;
+        mobileSend.disabled=!sendSupported || !telegramConnected || activeChatId===null || latestContextVersion==null || sendPending || !mobileComposer.value.trim();
+        document.getElementById('phone-generate').disabled=btnGenerateReplies.disabled;
+      }
+      var composerActions=Array.from(document.querySelectorAll('[data-compose-action]'));
+      composerActions.forEach(function(button){
+        button.addEventListener('click',function(){
+          var index=mobileSourceIndex();
+          if(index!==null && !button.disabled) rewriteSingleReply(index,button.dataset.composeAction,true);
+        });
+      });
+      mobileTools.addEventListener('click',function(){mobileTools.setAttribute('aria-expanded',String(activeChatView.classList.toggle('pick-tools')));});
+      document.getElementById('phone-chat-info').addEventListener('click',function(){this.setAttribute('aria-expanded',String(activeChatView.classList.toggle('chat-info-open')));});
+      document.getElementById('phone-generate').addEventListener('click',generateReplies);
+      mobileComposer.addEventListener('input',function(){if(!mobileComposer.value) mobileSource=null;sizeMobileDraft();syncMobileComposer();});
+      mobileSend.addEventListener('click',function(){sendReply(mobileSourceIndex(),mobileComposer);});
+      if(window.visualViewport) {
+        var sizePhone=function(){if(window.visualViewport.scale===1) document.documentElement.style.setProperty('--phone-height',Math.round(window.visualViewport.height)+'px');};
+        window.visualViewport.addEventListener('resize',sizePhone);sizePhone();
+      }
+
+      // -------------------------------------------------------------
+      // Notifications (Toasts)
+      // -------------------------------------------------------------
+      function showToast(message, type) {
+        var toastContainer = document.getElementById('toast-container');
+        if (!toastContainer) return;
+
+        var toast = document.createElement('div');
+        toast.className = 'toast ' + (type || 'info');
+        toast.textContent = sanitizeMessage(message);
+
+        toastContainer.appendChild(toast);
+        setTimeout(function () {
+          if (toast.parentNode) {
+            toast.parentNode.removeChild(toast);
+          }
+        }, 4000);
+      }
+
+      function sanitizeMessage(msg) {
+        if (!msg) return '';
+        return String(msg);
+      }
+
+      // -------------------------------------------------------------
+      // Secure API Client
+      // -------------------------------------------------------------
+      function apiFetch(endpoint, options, root) {
+        options = options || {};
+
+        var headers = {};
+        if (options.headers) {
+          for (var key in options.headers) {
+            if (Object.prototype.hasOwnProperty.call(options.headers, key)) {
+              headers[key] = options.headers[key];
+            }
+          }
+        }
+
+        if (options.method && options.method.toUpperCase() !== 'GET') {
+          headers['X-Requested-With'] = 'TelegramReply';
+        }
+
+        if (options.body && typeof options.body === 'object' && !(options.body instanceof FormData)) {
+          headers['Content-Type'] = 'application/json';
+          options.body = JSON.stringify(options.body);
+        }
+
+        options.headers = headers;
+
+        return fetch((root ? '' : apiPrefix) + endpoint, options)
+          .catch(function () {
+            throw new Error('Lỗi mạng: Không thể kết nối đến máy chủ.');
+          })
+          .then(function (response) {
+            if (!response.ok) {
+              return response.json().then(
+                function (errData) {
+                  var msg = (errData && (errData.detail || errData.error)) ? (errData.detail || errData.error) : ('Yêu cầu thất bại (' + response.status + ')');
+                  var error = new Error(msg);
+                  error.status = response.status;
+                  error.retryAfter = Number(response.headers.get('Retry-After')) || 0;
+                  throw error;
+                },
+                function () {
+                  throw new Error('Yêu cầu thất bại (' + response.status + ')');
+                }
+              );
+            }
+
+            return response.json().catch(function () {
+              return {};
+            });
+          });
+      }
+
+      // -------------------------------------------------------------
+      // -------------------------------------------------------------
+      // Polling & State Synchronizer
+      // -------------------------------------------------------------
+      var needsDialog = document.getElementById('needs-reply-dialog');
+      var needsStatus = document.getElementById('needs-reply-status');
+      var needsList = document.getElementById('needs-reply-list');
+      var needsSignature = '';
+      document.getElementById('open-needs-reply').addEventListener('click', function () {
+        needsStatus.textContent = 'Đang tải…';
+        needsList.replaceChildren();
+        needsSignature = '';
+        needsDialog.showModal();
+        pollTick();
+      });
+      document.getElementById('close-needs-reply').addEventListener('click', function () { needsDialog.close(); });
+      function loadNeedsReply() {
+        return apiFetch('/api/needs-reply', {}, true).then(function (data) {
+          if (!needsDialog.open) return;
+          var signature = JSON.stringify(data.chats);
+          needsStatus.textContent = data.chats.length ? '' : 'Không có tin chưa đọc hoặc gợi ý đang chờ.';
+          if (signature === needsSignature) return;
+          needsSignature = signature;
+          needsList.replaceChildren();
+          data.chats.forEach(function (row) {
+            if (!/^\/(?:zalo(?:-2)?\/)?\?chat=-?\d+$/.test(row.href)) return;
+            var link = document.createElement('a');
+            var detail = document.createElement('small');
+            link.href = row.href;
+            link.textContent = row.name;
+            detail.textContent = [row.platform, row.unread_count ? row.unread_count + ' tin chưa đọc' : '',
+              row.draft_ready ? 'Có gợi ý' : ''].filter(Boolean).join(' · ');
+            link.appendChild(detail);
+            link.addEventListener('click', function (event) {
+              if (activeChatId !== null && (mobileComposer.value.trim() || replyTextareas.some(function (field) {
+                return !field.readOnly && field.value && !lastRepliesSignature.split('###__###').includes(field.value);
+              })) && !window.confirm('Rời hội thoại và bỏ nội dung đang soạn?')) event.preventDefault();
+            });
+            needsList.appendChild(link);
+          });
+        }).catch(function () {
+          if (needsDialog.open) needsStatus.textContent = 'Chưa tải được danh sách. App sẽ tự thử lại.';
+        });
+      }
+      function startPolling() { pollTick(); }
+
+      function pollTick() {
+        if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+        if (isPolling) {
+          manualPollPending = true;
+          return;
+        }
+
+        isPolling = true;
+
+        var statePromise = apiFetch('/api/state')
+          .then(function (stateData) {
+            applyState(stateData);
+          })
+          .catch(function (err) {
+            renderConnectionStatus(false, 'Mất kết nối máy chủ');
+            showToast(err.message, 'error');
+          });
+
+        var chatPromise = Promise.resolve();
+        if (activeChatId !== null) {
+          chatPromise = fetchChatDetails(activeChatId, chatRequestSeq);
+        }
+
+        Promise.all([statePromise, chatPromise, needsDialog.open ? loadNeedsReply() : Promise.resolve()])
+          .then(function () {
+            isPolling = false;
+            if (manualPollPending) { manualPollPending = false; pollTick(); }
+            else pollTimer = setTimeout(pollTick, 3000);
+          })
+          .catch(function () {
+            isPolling = false;
+            if (manualPollPending) { manualPollPending = false; pollTick(); }
+            else pollTimer = setTimeout(pollTick, 3000);
+          });
+      }
+
+      function renderConnectionStatus(connected, text, account) {
+        if (connected) {
+          headerStatusDot.className = 'status-dot connected';
+          headerStatusText.textContent = text || 'Đã kết nối';
+        } else {
+          headerStatusDot.className = 'status-dot disconnected';
+          headerStatusText.textContent = text || 'Mất kết nối';
+        }
+
+        if (account) {
+          accountInfo.textContent = account;
+        } else {
+          accountInfo.textContent = '';
+        }
+      }
+
+      function applyState(data) {
+        if (!data) return;
+        telegramConnected = !!data.connected;
+        threadsRateLimited = !!data.rate_limited;
+        if (isThreadsInbox && data.rate_limited) threadsRetryUntil = Date.now() + (data.retry_after_seconds || 300) * 1000;
+        threadsLoginRequired = data.login_required === true;
+        threadsConnectionError = data.error || "";
+        var needsVNC = isThreadsInbox && threadsLoginRequired;
+        document.getElementById('header-vnc-link').classList.toggle('hidden', !needsVNC);
+        document.getElementById('banner-vnc-link').classList.toggle('hidden', !needsVNC);
+        sendSupported = data.send_supported !== undefined ? data.send_supported : !isThreadsInbox;
+        if (isThreads) {
+          document.getElementById('threads-summary-account').textContent = data.connected ? '@' + data.account : 'Chưa kết nối';
+          document.getElementById('threads-summary-count').textContent = (data.chats || []).length + (isThreadsAPI ? ' bài đã chọn' : ' hội thoại');
+          document.getElementById('threads-summary-watched').textContent = 'AI theo dõi: ' + ((data.config && data.config.watched) || []).length;
+          var profileLink = document.getElementById('threads-own-profile');
+          profileLink.classList.toggle('hidden', !data.connected || !data.account);
+          if (data.account) profileLink.href = 'https://www.threads.com/@' + encodeURIComponent(data.account.replace(/^@/, ''));
+          document.getElementById('threads-connection-status').textContent = data.error || data.browser_status || (data.connected ? 'Đã kết nối ' + platformName : (isThreadsAPI ? 'Nhập token Threads do Meta cấp để kết nối API.' : 'Đang kiểm tra kết nối Threads, app sẽ tự thử lại.'));
+        }
+
+        if (isZalo) {
+          var zaloReconnecting = data.connection_status === 'reconnecting';
+          var sync = data.phone_sync || {};
+          var syncMessages = {
+            waiting_phone:'Mở Zalo trên điện thoại để nhận yêu cầu.',
+            confirm:'Bấm xác nhận đồng bộ trong app Zalo trên điện thoại.',
+            receiving:'Đang nhận tin nhắn từ điện thoại…',
+            timeout:'Điện thoại chưa phản hồi kịp. Mở Zalo rồi thử lại.',
+            declined:'Đã hủy đồng bộ trên điện thoại.',
+            disconnected:'Mất kết nối khi đồng bộ. Kết nối lại rồi thử lại.',
+            error:'Chưa đồng bộ xong. Kiểm tra Zalo trên điện thoại rồi thử lại.'
+          };
+          var syncBusy = ['waiting_phone','confirm','receiving','importing'].includes(sync.status);
+          document.getElementById('zalo-phone-sync-start').disabled = !data.phone_sync_ready || syncBusy;
+          document.getElementById('zalo-sync-days').disabled = !data.phone_sync_ready || syncBusy;
+          var syncRange = sync.days ? ' · ' + sync.days + ' ngày' : '';
+          if (sync.status === 'receiving' && sync.total_chats) {
+            syncMessages.receiving += ' ' + (sync.checked_chats || 0) + '/' + sync.total_chats + ' hội thoại đã kiểm tra.';
+          }
+          syncMessages.importing = 'Đang lưu · ' + (sync.added || 0) + ' tin mới nhập.';
+          document.getElementById('zalo-phone-sync-status').textContent = sync.status === 'complete'
+            ? 'Đã nhập ' + sync.added + ' tin chữ từ ' + sync.chats + ' chat riêng đã kiểm tra' + syncRange + '.' +
+              (sync.errors ? ' Zalo chưa trả đủ một số lượt dữ liệu.' : '')
+            : (syncMessages[sync.status] ? syncMessages[sync.status] + syncRange : 'Nhập tin chữ của chat riêng. Tin cũ không kích hoạt Tự chat.');
+          document.getElementById('zalo-connection').classList.toggle('hidden', !!data.connected || zaloReconnecting);
+          var labels = {idle:'Bấm Tạo QR để đăng nhập.',expired:'QR đã hết hạn. Bấm Tạo QR để lấy mã mới.',declined:'Đăng nhập đã bị từ chối trên điện thoại. Có thể tạo QR mới.',connecting:'Đang kiểm tra kết nối Zalo…',qr:'Quét QR bằng Zalo trên điện thoại.',waiting_confirmation:'Đã quét. Xác nhận đăng nhập trên điện thoại.',disconnected:'Phiên đã ngắt. Bấm kết nối lại.',auth_required:'Phiên đã hết hạn. Tạo QR mới để đăng nhập.',error:'Chưa đăng nhập được. Bấm tạo QR mới.'};
+          document.getElementById('zalo-connection-status').textContent = data.error || labels[data.connection_status] || 'Đang kiểm tra phiên…';
+          var qr = document.getElementById('zalo-qr');
+          var qrSource = typeof data.qr_image === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(data.qr_image) ? data.qr_image : '';
+          qr.classList.toggle('hidden', !qrSource);
+          if(qrSource) qr.src = qrSource; else qr.removeAttribute('src');
+          document.getElementById('zalo-login').disabled = ['connecting','reconnecting','waiting_confirmation'].indexOf(data.connection_status) >= 0 || !!data.connected;
+          var historyLabels={idle:'',waiting_key:'Đang chờ khóa phiên để đồng bộ tin cũ.',requesting:'Đang tải lịch sử Zalo…',complete:'Đã nhận lịch sử Zalo trả về.',empty:'Zalo chưa trả tin cũ cho phiên này. Lịch sử trên điện thoại có thể chưa được đồng bộ sang phiên API.',timeout:'Zalo chưa phản hồi yêu cầu tin cũ. Tin mới vẫn được theo dõi khi kết nối.',error:'Chưa gửi được yêu cầu tải tin cũ.'};
+          document.getElementById('zalo-history-note').textContent = (historyLabels[data.history_status] || '') + (data.history_received ? ' Đã nhận ' + data.history_received + ' tin. ' : ' ') + (data.history_note || '');
+        }
+        // 1. Connection and Account info
+        if (data.error) {
+          renderConnectionStatus(false, 'Lỗi: ' + data.error, data.account);
+        } else {
+          renderConnectionStatus(!!data.connected, data.connected ? 'Đã kết nối ' + platformName : (isZalo && zaloReconnecting ? 'Đang tự kết nối lại ' + platformName + '…' : 'Chưa kết nối ' + platformName), data.account);
+        }
+
+        // 2. Settings form loaded once initially
+        if (!settingsLoadedOnce && data.config) {
+          currentConfig.model = data.config.model || '';
+          currentConfig.backup_model = data.config.backup_model || '';
+          currentConfig.style = data.config.style || 'natural';
+          currentConfig.styles = (Array.isArray(data.config.styles) && data.config.styles.length ? data.config.styles : [currentConfig.style]).slice(0, 6);
+          if (!currentConfig.styles.length) currentConfig.styles = ['natural'];
+          selectedStyleOrder = currentConfig.styles.slice();
+          currentConfig.enabled = data.config.enabled !== false;
+          currentConfig.watched = Array.isArray(data.config.watched) ? data.config.watched : [];
+          currentConfig.auto_chats = Array.isArray(data.config.auto_chats) ? data.config.auto_chats : [];
+
+          // Sync local watched set
+          clientWatchedSet.clear();
+          currentConfig.watched.forEach(function (id) {
+            clientWatchedSet.add(Number(id));
+          });
+          clientAutoChatSet.clear();
+          currentConfig.auto_chats.forEach(function (id) { if (clientWatchedSet.has(Number(id))) clientAutoChatSet.add(Number(id)); });
+
+          // Populate style checkboxes
+          document.querySelectorAll('input[name="style-option"]').forEach(function (box) { box.checked = currentConfig.styles.indexOf(box.value) >= 0; });
+
+          // Populate AI checkbox
+          aiEnabledCheckbox.checked = currentConfig.enabled;
+
+          // Select model if options exist
+          if (currentConfig.model && modelSelect.options.length > 0) {
+            modelSelect.value = currentConfig.model;
+          }
+          backupModelSelect.value = currentConfig.backup_model;
+
+          settingsLoadedOnce = true;
+        }
+
+        // 3. Render Chat list
+        var restoreButton = document.getElementById('restore-chats');
+        restoreButton.classList.toggle('hidden', !data.hidden_chat_count);
+        restoreButton.textContent = 'Khôi phục hội thoại đã xóa (' + (data.hidden_chat_count || 0) + ')';
+        renderChatList(data.chats || []);
+        if (linkedChat !== null && !isSettingsPage) {
+          var destination = (data.chats || []).find(function (chat) { return chat.id === linkedChat; });
+          if (destination) {
+            linkedChat = null;
+            window.history.replaceState(null, '', window.location.pathname);
+            selectChat(destination.id, destination.name);
+          } else if (data.connected) {
+            linkedChat = null;
+            window.history.replaceState(null, '', window.location.pathname);
+            showToast('Hội thoại không còn trong danh sách.', 'warning');
+          }
+        }
+        var activeName = (data.chats || []).find(function (chat) { return chat.id === activeChatId; });
+        if (activeName && activeName.name && activeChatName.textContent !== activeName.name) updateActiveChatUI(activeName.name);
+
+        // 4. Update generate button warning banner
+        updateChatWarningState();
+      }
+
+      // -------------------------------------------------------------
+      // Models Management
+      // -------------------------------------------------------------
+      function loadModels() {
+        modelErrorElem.classList.add('hidden');
+        modelErrorElem.textContent = '';
+
+        apiFetch('/api/models')
+          .then(function (res) {
+            var models = (res && Array.isArray(res.models)) ? res.models : [];
+            while (modelSelect.firstChild) modelSelect.removeChild(modelSelect.firstChild);
+            while (backupModelSelect.firstChild) backupModelSelect.removeChild(backupModelSelect.firstChild);
+            var noBackup = document.createElement('option');
+            noBackup.value = '';
+            noBackup.textContent = 'Không dùng dự phòng';
+            backupModelSelect.appendChild(noBackup);
+
+            if (models.length === 0) {
+              var emptyOpt = document.createElement('option');
+              emptyOpt.value = '';
+              emptyOpt.textContent = '-- Không tìm thấy mô hình --';
+              modelSelect.appendChild(emptyOpt);
+              return;
+            }
+
+            models.forEach(function (m) {
+              var opt = document.createElement('option');
+              opt.value = m;
+              opt.textContent = m;
+              modelSelect.appendChild(opt);
+              var backupOpt = document.createElement('option'); backupOpt.value = m; backupOpt.textContent = m; backupModelSelect.appendChild(backupOpt);
+            });
+
+            if (currentConfig.model) {
+              modelSelect.value = currentConfig.model;
+            }
+            backupModelSelect.value = currentConfig.backup_model || '';
+            updateChatWarningState();
+          })
+          .catch(function (err) {
+            modelErrorElem.textContent = 'Không thể tải danh sách mô hình: ' + sanitizeMessage(err.message);
+            modelErrorElem.classList.remove('hidden');
+          });
+      }
+
+      // -------------------------------------------------------------
+      // Settings Saving
+      // -------------------------------------------------------------
+      var settingsSaving = false;
+      var settingsSaveQueued = false;
+      function saveSettings() {
+        document.getElementById('watch-save-status').textContent = 'Đang lưu thay đổi…';
+        if (settingsSaving) { settingsSaveQueued = true; return; }
+        var selectedModel = modelSelect.value || currentConfig.model || 'gemini-3.8-flash';
+        var selectedStyles = selectedStyleIds();
+        var selectedStyle = selectedStyles[0];
+        var backupModel = backupModelSelect.value || '';
+        if (selectedStyles.length < 1 || selectedStyles.length > 6) {
+          showToast('Chọn từ 1 đến 6 phong cách.', 'warning');
+          document.getElementById('watch-save-status').textContent = 'Chưa lưu: chọn từ 1 đến 6 phong cách.';
+          return;
+        }
+        if (backupModel && backupModel === selectedModel) {
+          document.getElementById('watch-save-status').textContent = 'Chưa lưu: model dự phòng phải khác model chính.';
+          showToast('Mô hình dự phòng phải khác mô hình chính.', 'warning');
+          return;
+        }
+        var enabledAI = aiEnabledCheckbox.checked;
+
+        var watchedList = [];
+        clientWatchedSet.forEach(function (id) {
+          watchedList.push(Number(id));
+        });
+        var autoChats = Array.from(clientAutoChatSet).filter(function (id) { return clientWatchedSet.has(id); });
+
+        settingsSaving = true;
+        btnSaveSettings.disabled = true;
+        btnSaveSettings.textContent = 'Đang lưu...';
+
+        var payload = {
+          model: selectedModel,
+          backup_model: backupModel,
+          style: selectedStyle,
+          styles: selectedStyles,
+          enabled: enabledAI,
+          global_ai: !!isSettingsPage,
+          watched: watchedList,
+          auto_chats: autoChats
+        };
+
+        apiFetch('/api/config', {
+          method: 'POST',
+          body: payload
+        })
+          .then(function (savedConfig) {
+            currentConfig.model = (savedConfig && savedConfig.model !== undefined) ? savedConfig.model : payload.model;
+            currentConfig.backup_model = (savedConfig && savedConfig.backup_model !== undefined) ? savedConfig.backup_model : payload.backup_model;
+            currentConfig.style = (savedConfig && savedConfig.style !== undefined) ? savedConfig.style : payload.style;
+            currentConfig.styles = (savedConfig && Array.isArray(savedConfig.styles)) ? savedConfig.styles : payload.styles;
+            currentConfig.enabled = (savedConfig && savedConfig.enabled !== undefined) ? savedConfig.enabled : payload.enabled;
+            currentConfig.watched = (savedConfig && Array.isArray(savedConfig.watched)) ? savedConfig.watched : payload.watched;
+            currentConfig.auto_chats = (savedConfig && Array.isArray(savedConfig.auto_chats)) ? savedConfig.auto_chats : payload.auto_chats;
+            if (!settingsSaveQueued) {
+            clientWatchedSet.clear();
+            currentConfig.watched.forEach(function (id) { clientWatchedSet.add(Number(id)); });
+            clientAutoChatSet.clear();
+            currentConfig.auto_chats.forEach(function (id) { clientAutoChatSet.add(Number(id)); });
+
+            }
+            if (!settingsSaveQueued) {
+              document.getElementById('watch-save-status').textContent = 'Đã lưu. Theo dõi: ' + currentConfig.watched.length + ' · Tự chat: ' + currentConfig.auto_chats.length;
+              showToast('Đã lưu cấu hình thành công!', 'success');
+            }
+            updateChatWarningState();
+          })
+          .catch(function (err) {
+            document.getElementById('watch-save-status').textContent = 'Chưa lưu được: ' + err.message + '. Đổi lại lựa chọn hoặc thử lưu trong Cấu hình AI.';
+            showToast('Lỗi khi lưu cài đặt: ' + err.message, 'error');
+          })
+          .then(function () {
+            settingsSaving = false;
+            btnSaveSettings.disabled = false;
+            btnSaveSettings.textContent = 'Lưu cài đặt';
+            if (settingsSaveQueued) { settingsSaveQueued = false; saveSettings(); }
+          });
+      }
+
+      // -------------------------------------------------------------
+      // Chats List Rendering
+      // -------------------------------------------------------------
+      function renderChatList(chats) {
+        chatCountBadge.textContent = chats.length + (isThreadsAPI ? ' bài đã chọn' : ' cuộc trò chuyện');
+        var signature = JSON.stringify([chats, activeChatId, Array.from(clientWatchedSet), Array.from(clientAutoChatSet)]);
+        if (signature === lastChatListSignature) return;
+        lastChatListSignature = signature;
+
+        while (chatListContainer.firstChild) {
+          chatListContainer.removeChild(chatListContainer.firstChild);
+        }
+
+        if (chats.length === 0) {
+          var emptyDiv = document.createElement('div');
+          emptyDiv.className = 'empty-chat-list';
+          emptyDiv.textContent = isThreadsAPI ? 'Chưa chọn bài nào. Nhập từ khóa phía trên rồi tick bài muốn tạo gợi ý.' : (isThreadsInbox ? 'Đang đồng bộ tin nhắn. Nếu chưa kết nối, mở phần đăng nhập phía trên.' : 'Chưa có cuộc trò chuyện nào.');
+          chatListContainer.appendChild(emptyDiv);
+          return;
+        }
+
+        chats.forEach(function (chat) {
+          var row = document.createElement('div');
+          row.className = 'chat-row' + (chat.id === activeChatId ? ' selected' : '');
+
+          var infoArea = document.createElement('div');
+          infoArea.className = 'chat-info-area';
+
+          var watchLabel = document.createElement('label');
+          watchLabel.className = 'chat-watch-toggle';
+          watchLabel.title = 'Bật/Tắt theo dõi hội thoại này để AI tạo phản hồi';
+
+          var watchCheck = document.createElement('input');
+          watchCheck.type = 'checkbox';
+          watchCheck.checked = clientWatchedSet.has(Number(chat.id));
+          var autoCheck;
+
+          // Persist toggles immediately; queued saves retain the newest selection.
+          watchCheck.addEventListener('change', function () {
+            var idNum = Number(chat.id);
+            if (watchCheck.checked) {
+              clientWatchedSet.add(idNum);
+            } else {
+              clientWatchedSet.delete(idNum);
+              clientAutoChatSet.delete(idNum);
+              autoCheck.checked = false;
+            }
+            updateChatWarningState();
+            saveSettings();
+          });
+
+          var watchText = document.createElement('span');
+          watchText.textContent = 'Theo dõi';
+          watchLabel.appendChild(watchCheck);
+          watchLabel.appendChild(watchText);
+
+          var autoLabel = document.createElement('label');
+          autoLabel.className = 'chat-auto-toggle';
+          autoLabel.title = 'Cho phép tự gửi gợi ý đầu tiên cho chat này';
+          autoCheck = document.createElement('input');
+          autoCheck.type = 'checkbox';
+          autoCheck.disabled = isThreadsInbox;
+          if (isThreadsInbox) autoLabel.title = 'Tự gửi Threads chưa được kiểm chứng';
+          autoCheck.checked = clientAutoChatSet.has(Number(chat.id));
+          autoCheck.addEventListener('change', function () {
+            var idNum = Number(chat.id);
+            if (autoCheck.checked) {
+              clientWatchedSet.add(idNum);
+              watchCheck.checked = true;
+              clientAutoChatSet.add(idNum);
+            } else clientAutoChatSet.delete(idNum);
+            updateChatWarningState();
+            saveSettings();
+          });
+          var autoText = document.createElement('span');
+          autoText.textContent = 'Tự chat';
+          autoLabel.appendChild(autoCheck);
+          autoLabel.appendChild(autoText);
+          if (isThreadsAPI) { watchLabel.classList.add('hidden'); autoLabel.classList.add('hidden'); }
+
+          var nameSpan = document.createElement('button');
+          nameSpan.type = 'button';
+          nameSpan.className = 'chat-name-text';
+          nameSpan.textContent = chat.name ? chat.name : ('ID: ' + chat.id);
+          nameSpan.setAttribute('aria-label', 'Mở ' + (chat.name || chat.id));
+          nameSpan.addEventListener('click', function () { selectChat(chat.id, chat.name); });
+
+          infoArea.appendChild(watchLabel);
+          infoArea.appendChild(autoLabel);
+          infoArea.appendChild(nameSpan);
+
+          row.addEventListener('click', function (event) {
+            if (!event.target.closest('input, label, button, a')) selectChat(chat.id, chat.name);
+          });
+
+          var avatar = document.createElement('span');
+          avatar.className = 'chat-avatar';
+          avatar.setAttribute('aria-hidden', 'true');
+          avatar.textContent = (chat.name || '?').trim().split(/\s+/).filter(function (word) { return word !== '·'; }).slice(0, 2).map(function (word) { return Array.from(word)[0] || ''; }).join('').toUpperCase();
+          row.appendChild(avatar);
+          row.appendChild(infoArea);
+          var deleteButton = document.createElement('button');
+          deleteButton.type = 'button';
+          deleteButton.className = 'chat-delete';
+          deleteButton.textContent = 'Xóa';
+          deleteButton.setAttribute('aria-label', 'Xóa khỏi app: ' + (chat.name || chat.id));
+          deleteButton.addEventListener('click', function (event) { event.stopPropagation(); askDeleteConversation(chat.id, chat.name, deleteButton); });
+          if (chat.unread_count > 0) {
+            row.classList.add('has-unread');
+            var badge = document.createElement('span'); badge.className = 'chat-unread-badge';
+            badge.textContent = chat.unread_count > 99 ? '99+' : String(chat.unread_count);
+            badge.setAttribute('aria-label', chat.unread_count + ' tin nhắn mới chưa đọc');
+            badge.title = chat.unread_count + ' tin nhắn mới chưa đọc'; row.appendChild(badge);
+          }
+          row.appendChild(deleteButton);
+          chatListContainer.appendChild(row);
+        });
+      }
+
+      // -------------------------------------------------------------
+      // Chat Selection & Details
+      // -------------------------------------------------------------
+      var pendingDelete = null;
+      function askDeleteConversation(id, name, button) {
+        pendingDelete = {id:id, name:name, button:button};
+        document.getElementById('delete-chat-name').textContent = name || ('Hội thoại #' + id);
+        document.getElementById('delete-chat-dialog').showModal();
+      }
+      document.getElementById('delete-chat-cancel').addEventListener('click', function () { pendingDelete = null; document.getElementById('delete-chat-dialog').close(); });
+      document.getElementById('delete-chat-confirm').addEventListener('click', function () {
+        var target = pendingDelete;
+        pendingDelete = null;
+        document.getElementById('delete-chat-dialog').close();
+        if (target) deleteConversation(target.id, target.name, target.button);
+      });
+
+      function deleteConversation(id, name, button) {
+        if (settingsSaving) { showToast('Đang lưu cài đặt, anh thử xóa lại sau một chút.', 'warning'); return Promise.resolve(); }
+        button.disabled = true;
+        return apiFetch('/api/chat/' + id, {method:'DELETE'})
+          .then(function () {
+            clientWatchedSet.delete(Number(id));
+            clientAutoChatSet.delete(Number(id));
+            if (activeChatId === id) {
+              activeChatId = null;
+              chatRequestSeq++;
+              clearChatReader();
+              updateActiveChatUI();
+              document.body.classList.remove('chat-open');
+            }
+            lastChatListSignature = '';
+            pollTick();
+            showToast('Đã xóa hội thoại khỏi app.', 'success');
+          })
+          .catch(function (err) { button.disabled = false; showToast('Chưa xóa được: ' + err.message, 'error'); });
+      }
+
+      document.getElementById('restore-chats').addEventListener('click', function () {
+        var button = this;
+        button.disabled = true;
+        apiFetch('/api/chats/restore', {method:'POST'})
+          .then(function () { lastChatListSignature = ''; pollTick(); showToast('Đã khôi phục danh sách. Theo dõi và Tự chat vẫn tắt cho các hội thoại vừa khôi phục.', 'success'); })
+          .catch(function (err) { showToast('Chưa khôi phục được: ' + err.message, 'error'); })
+          .then(function () { button.disabled = false; });
+      });
+
+      var contactKeys = ['self_pronoun', 'other_pronoun', 'relationship', 'facts', 'open_topics'];
+      var contactLoaded = false;
+      var contactDirty = false;
+      var contactEpoch = 0;
+      function renderContact(data) {
+        contactDirty = false;
+        contactKeys.forEach(function (key) { document.getElementById('contact-' + key).value = data.profile[key] || ''; });
+        document.getElementById('contact-learn_edits').checked = data.profile.learn_edits;
+        var list = document.getElementById('contact-examples'); list.textContent = '';
+        (data.examples || []).forEach(function (example) {
+          var row = document.createElement('div'); row.className = 'learned-example';
+          var text = document.createElement('div'); text.textContent = 'AI: ' + example.original + '\nAnh đã sửa: ' + example.edited;
+          var button = document.createElement('button'); button.type = 'button'; button.className = 'btn-copy'; button.textContent = 'Xóa mẫu';
+          button.addEventListener('click', function () { mutateContact('DELETE', '/examples/' + example.id); });
+          row.appendChild(text); row.appendChild(button); list.appendChild(row);
+        });
+      }
+      function loadContact(id, seq) {
+        var epoch = ++contactEpoch;
+        document.getElementById('contact-status').textContent = 'Đang tải bộ nhớ…';
+        return apiFetch('/api/chat/' + id + '/contact').then(function (data) {
+          if (activeChatId !== id || chatRequestSeq !== seq || epoch !== contactEpoch) return;
+          renderContact(data); contactLoaded = true;
+          document.getElementById('contact-fields').disabled = false;
+          document.getElementById('contact-status').textContent = 'Đã tải · ' + data.examples.length + '/12 mẫu đã học';
+        }).catch(function (err) {
+          if (activeChatId === id && chatRequestSeq === seq && epoch === contactEpoch) document.getElementById('contact-status').textContent = 'Chưa tải được bộ nhớ: ' + err.message + '. Chọn lại hội thoại để thử lại.';
+        });
+      }
+      function mutateContact(method, suffix, body) {
+        if (!contactLoaded || activeChatId === null || aiPending || sendPending) return;
+        var id = activeChatId, seq = chatRequestSeq, epoch = ++contactEpoch;
+        document.getElementById('contact-fields').disabled = true;
+        contactLoaded = false;
+        apiFetch('/api/chat/' + id + '/contact' + suffix, {method:method, body:body}).then(function (data) {
+          if (activeChatId !== id || chatRequestSeq !== seq || epoch !== contactEpoch) return;
+          renderContact(data); document.getElementById('contact-status').textContent = 'Đã lưu. Gợi ý tiếp theo sẽ dùng bộ nhớ này.';
+          lastChatVersion = null; lastRepliesSignature = ''; return fetchChatDetails(id, seq);
+        }).catch(function (err) {
+          if (activeChatId === id && chatRequestSeq === seq && epoch === contactEpoch) document.getElementById('contact-status').textContent = 'Chưa lưu: ' + err.message;
+        }).then(function () {
+          if (activeChatId === id && chatRequestSeq === seq && epoch === contactEpoch) { contactLoaded = true; document.getElementById('contact-fields').disabled = false; }
+        });
+      }
+      document.getElementById('contact-fields').addEventListener('input', function () { contactDirty = true; contactEpoch++; });
+      document.getElementById('contact-save').addEventListener('click', function () {
+        var profile = {}; contactKeys.forEach(function (key) { profile[key] = document.getElementById('contact-' + key).value.trim(); });
+        profile.learn_edits = document.getElementById('contact-learn_edits').checked;
+        mutateContact('PUT', '', profile);
+      });
+      document.getElementById('contact-reset').addEventListener('click', function () { mutateContact('DELETE', ''); });
+      document.querySelectorAll('[data-action]').forEach(function (button) {
+        button.addEventListener('click', function () { rewriteSingleReply(Number(button.dataset.reply), button.dataset.action); });
+      });
+
+      function selectChat(id, name) {
+        if(activeChatId!==null && activeChatId!==id && mobileComposer.value.trim() &&
+           !window.confirm('Chuyển hội thoại và bỏ bản nháp đang soạn?')) return;
+        document.body.classList.add('chat-open');
+        placeSettingsButton();
+        if (activeChatId === id) return;
+        clearChatReader();
+
+        activeChatId = id;
+        chatRequestSeq++;
+        lastChatVersion = null;
+        lastRepliesSignature = '';
+
+        updateActiveChatUI(name);
+        loadContact(id, chatRequestSeq);
+        fetchChatDetails(id, chatRequestSeq);
+
+      }
+
+      function updateActiveChatUI(initialName) {
+        placeSettingsButton();
+        if (activeChatId === null) {
+          noChatView.classList.remove('hidden');
+          activeChatView.classList.add('hidden');
+          return;
+        }
+
+        noChatView.classList.add('hidden');
+        activeChatView.classList.remove('hidden');
+
+        activeChatName.textContent = initialName || ('Hội thoại #' + activeChatId);
+        activeChatMeta.textContent = platformName;
+        sendRecipient.textContent = (isThreadsAPI ? 'Bình luận công khai sẽ gửi vào bài: ' : 'Tin nhắn sẽ gửi đến: ') + (initialName || ('Hội thoại #' + activeChatId)) + ' (ID ' + activeChatId + ')';
+        activeChatStatusBadge.textContent = 'Đang tải...';
+
+        updateChatWarningState();
+      }
+
+      function updateChatWarningState() {
+        document.getElementById('contact-fields').disabled = !contactLoaded || aiPending || sendPending;
+        document.querySelectorAll('[data-action]').forEach(function (button) {
+          button.disabled = !telegramConnected || activeChatId === null || aiPending || sendPending || lastChatVersion == null || !replyTextareas.every(function (t) { return t.value.trim(); });
+        });
+
+        replyTextareas.forEach(function (textarea) { textarea.readOnly = sendPending; });
+        rewriteButtons.forEach(function (button) {
+          button.disabled = !telegramConnected || activeChatId === null || aiPending || sendPending || lastChatVersion == null ||
+            !(modelSelect.value || currentConfig.model) || replyTextareas.some(function (textarea) { return !textarea.value.trim(); });
+        });
+        if (activeChatId === null) {
+          chatWarningBanner.classList.add('hidden');
+          btnGenerateReplies.disabled = true;
+          btnRewriteReplies.disabled = true;
+          sendButtons.forEach(function (button) { button.disabled = true; });
+          syncMobileComposer();
+          return;
+        }
+
+        var isWatched = clientWatchedSet.has(Number(activeChatId));
+        if (isThreadsInbox && (!telegramConnected || threadsRateLimited)) {
+          chatWarningText.textContent = threadsRateLimited ? 'Threads đang giới hạn truy cập. Thử lại sau khoảng ' + Math.max(1, Math.ceil((threadsRetryUntil - Date.now()) / 60000)) + ' phút. Không cần đăng nhập lại.' : (threadsLoginRequired ? 'Chưa đăng nhập Threads. Đăng nhập trên trình duyệt server để tiếp tục.' : (threadsConnectionError || 'Đang kiểm tra kết nối Threads, app sẽ tự thử lại.'));
+          chatWarningBanner.classList.remove('hidden');
+        } else if (!isThreadsAPI && (!aiEnabledCheckbox.checked || !isWatched)) {
+          var reasons = [];
+          if (!aiEnabledCheckbox.checked) reasons.push('chưa bật tự tạo gợi ý nền');
+          if (!isWatched) reasons.push('chưa đánh dấu theo dõi hội thoại này');
+
+          chatWarningText.textContent = 'Tự tạo gợi ý nền đang tắt vì ' + reasons.join(' và ') + '. Lưu cài đặt để bật; tạo gợi ý thủ công vẫn dùng được.';
+          chatWarningBanner.classList.remove('hidden');
+        } else {
+          chatWarningBanner.classList.add('hidden');
+        }
+        btnGenerateReplies.disabled = !telegramConnected || activeChatId === null || aiPending || sendPending || !(modelSelect.value || currentConfig.model);
+        btnRewriteReplies.disabled = !telegramConnected || activeChatId === null || aiPending || sendPending || lastChatVersion == null || !(modelSelect.value || currentConfig.model);
+        sendButtons.forEach(function (button, index) { button.disabled = !sendSupported || !telegramConnected || activeChatId === null || latestContextVersion == null || sendPending || !replyTextareas[index].value.trim(); });
+        syncMobileComposer();
+      }
+
+      function clearChatReader() {
+        mobileSource=null;mobileComposer.value='';sizeMobileDraft();
+        activeChatView.classList.remove('pick-tools');mobileTools.setAttribute('aria-expanded','false');
+        activeChatView.classList.remove('chat-info-open');
+        document.getElementById('phone-chat-info').setAttribute('aria-expanded','false');
+        document.getElementById('contact-panel').open=false;
+        latestContextVersion = null;
+        document.getElementById('draft-status').classList.add('hidden');
+        document.getElementById('reply-intent').value = '';
+        contactLoaded = false;
+        contactDirty = false;
+        document.getElementById('contact-fields').disabled = true;
+        document.getElementById('contact-status').textContent = '';
+        document.getElementById('contact-examples').textContent = '';
+        contactKeys.forEach(function (key) { document.getElementById('contact-' + key).value = ''; });
+        document.getElementById('contact-learn_edits').checked = false;
+
+        messageItems.replaceChildren();
+        replyTextarea1.value = '';
+        replyTextarea2.value = '';
+        replyTextarea3.value = '';
+        sendRecipient.textContent = 'Chọn hội thoại để gửi';
+      }
+
+      function fetchChatDetails(chatId, expectedSeq, preserveDrafts, acceptSingleRewrite) {
+        if (isThreadsInbox && Date.now() < threadsRetryUntil) return Promise.resolve();
+        var requestEpoch = replyRequestEpoch;
+        return apiFetch('/api/chat/' + chatId)
+          .then(function (chatData) {
+            // Ignore responses from a chat that is no longer selected.
+            if (expectedSeq !== chatRequestSeq || activeChatId !== chatId || requestEpoch !== replyRequestEpoch) {
+              return;
+            }
+
+            // Update status badge
+            var status = chatData.status || 'Sẵn sàng';
+            latestContextVersion = chatData.version;
+            activeChatStatusBadge.textContent = chatData.used_model && !status.includes(chatData.used_model) ? status + ' · ' + chatData.used_model : status;
+
+            // Render Messages
+            var followLatest = !messageItems.firstChild || chatMessagesStream.scrollHeight - chatMessagesStream.scrollTop - chatMessagesStream.clientHeight < 32;
+            renderMessages(chatData.messages || []);
+            acknowledgeRead(chatId, expectedSeq, chatData.unread_through);
+
+            // Check if suggestions changed or version updated
+            var replies = Array.isArray(chatData.replies) ? chatData.replies : [];
+            var newSignature = replies.join('###__###');
+            if (singleRewrite && singleRewrite.chatId === chatId && !acceptSingleRewrite && chatData.version === singleRewrite.version) return;
+
+            var hasOldDraft = replyTextareas.some(function (textarea) { return textarea.value.trim(); });
+            var draftStatus = document.getElementById('draft-status');
+            draftStatus.classList.toggle('hidden', !!replies.length);
+            draftStatus.textContent = replies.length ? '' : (hasOldDraft ? 'Gợi ý cũ — anh có thể sửa và gửi. ' : '') + status;
+            replyTextareas.forEach(function (textarea) { textarea.placeholder = replies.length ? 'Gợi ý phản hồi…' : status; });
+
+            // Retain user's drafts if server version and replies haven't changed!
+            if (chatData.version !== lastChatVersion || newSignature !== lastRepliesSignature) {
+              var drafts = preserveDrafts || (!replies.length && hasOldDraft) ? replyTextareas.map(function (textarea) { return textarea.value; }) : null;
+              replyTextarea1.value = replies[0] || '';
+              replyTextarea2.value = replies[1] || '';
+              replyTextarea3.value = replies[2] || '';
+              if (drafts) replyTextareas.forEach(function (textarea, index) { textarea.value = drafts[index]; });
+
+              lastChatVersion = replies.length ? chatData.version : null;
+              lastRepliesSignature = newSignature;
+            }
+            updateChatWarningState();
+            if (followLatest) chatMessagesStream.scrollTop = chatMessagesStream.scrollHeight;
+            return chatData;
+          })
+          .catch(function (err) {
+            if (expectedSeq !== chatRequestSeq || activeChatId !== chatId) return;
+            if (isThreadsInbox && err.status === 429) {
+              threadsRateLimited = true;
+              threadsRetryUntil = Date.now() + (err.retryAfter || 300) * 1000;
+              activeChatStatusBadge.textContent = 'Đang nghỉ do Threads giới hạn truy cập';
+              updateChatWarningState();
+              return;
+            }
+            activeChatStatusBadge.textContent = 'Lỗi tải dữ liệu';
+            showToast('Lỗi nạp tin nhắn: ' + err.message, 'error');
+          });
+      }
+
+      function acknowledgeRead(chatId, seq, through) {
+        if (!through || document.visibilityState !== 'visible' || activeChatId !== chatId || chatRequestSeq !== seq || !document.getElementById('active-chat-view').getClientRects().length) return;
+        apiFetch('/api/chat/' + chatId + '/read', {method:'POST',body:{through:through}})
+          .then(function () { if (activeChatId === chatId && chatRequestSeq === seq) lastChatListSignature = ''; })
+          .catch(function () {}); // Keep badge on failure; next visible poll retries.
+      }
+
+      function renderMessages(messages) {
+        var signature = JSON.stringify([activeChatId, messages]);
+        if (messageItems.firstChild && messageItems.dataset.signature === signature) return;
+        messageItems.dataset.signature = signature;
+        messageItems.replaceChildren();
+
+        if (messages.length === 0) {
+          var emptyMsg = document.createElement('div');
+          emptyMsg.className = 'empty-chat-list';
+          emptyMsg.textContent = isThreadsInbox ? 'Đang tải lịch sử hội thoại từ Threads. Nếu chưa đọc được, trạng thái phía trên sẽ báo lý do.' : 'Chưa có nội dung trong mục này.';
+          messageItems.appendChild(emptyMsg);
+          return;
+        }
+
+        messages.forEach(function (msg) {
+          var bubble = document.createElement('div');
+          bubble.className = 'msg-bubble ' + (msg.out ? 'msg-out' : 'msg-in');
+
+          var author = document.createElement('div');
+          author.className = 'msg-author';
+          author.textContent = isThreadsAPI ? (msg.out ? 'Bài viết / phản hồi của anh' : 'Bình luận') : (msg.out ? 'Bạn đã gửi' : 'Đối phương');
+
+          var textDiv = document.createElement('div');
+          textDiv.className = 'msg-text';
+          textDiv.textContent = msg.text || '';
+
+          bubble.appendChild(author);
+          bubble.appendChild(textDiv);
+          if (msg.media && (msg.media.kind === 'image' || msg.media.kind === 'sticker') && Number.isSafeInteger(msg.id) && Number.isSafeInteger(activeChatId)) {
+            var image = document.createElement('img');
+            image.className = 'msg-media' + (msg.media.kind === 'sticker' ? ' sticker' : '');
+            image.alt = msg.media.kind === 'sticker' ? 'Sticker Zalo' : 'Ảnh trong tin nhắn';
+            image.loading = 'lazy';
+            image.src = apiPrefix + '/api/chats/' + activeChatId + '/messages/' + msg.id + '/media';
+            image.addEventListener('error', function () { image.hidden = true; textDiv.textContent = msg.media.kind === 'sticker' ? '[Sticker chưa tải được hoặc đã hết hạn]' : '[Ảnh chưa tải được hoặc đã hết hạn]'; });
+            bubble.appendChild(image);
+          }
+          messageItems.appendChild(bubble);
+        });
+
+      }
+
+      // -------------------------------------------------------------
+      // Generate Replies Action
+      // -------------------------------------------------------------
+      function generateReplies() {
+        if (aiPending || sendPending || !telegramConnected || activeChatId === null || !(modelSelect.value || currentConfig.model)) return;
+        var chatId = activeChatId;
+        var seq = chatRequestSeq;
+        aiPending = true;
+        updateChatWarningState();
+        btnGenerateReplies.textContent = 'Đang xử lý...';
+
+        apiFetch('/api/chat/' + chatId + '/generate', {
+          method: 'POST',
+          body: Object.assign(currentModels(), { style: selectedStyle(), styles: selectedStyleIds(), intent: document.getElementById('reply-intent').value })
+        })
+          .then(function () {
+            showToast('Đã gửi yêu cầu tạo gợi ý!', 'success');
+            if (activeChatId !== chatId || chatRequestSeq !== seq) return;
+            activeChatStatusBadge.textContent = 'Đang sinh phản hồi...';
+            pollTick();
+          })
+          .catch(function (err) {
+            showToast('Không thể tạo gợi ý: ' + err.message, 'error');
+          })
+          .then(function () {
+            aiPending = false;
+            updateChatWarningState();
+            btnGenerateReplies.innerHTML = '<span>⚡</span><span>Tạo gợi ý</span>';
+          });
+      }
+
+      function selectedStyle() {
+        return selectedStyleIds()[0] || 'natural';
+      }
+
+      function currentModels() {
+        var model = modelSelect.value || currentConfig.model;
+        var backup = backupModelSelect.value || '';
+        return { model: model, backup_model: backup === model ? '' : backup };
+      }
+
+      function selectedStyleIds() {
+        var checked = Array.from(document.querySelectorAll('input[name="style-option"]:checked')).map(function (box) { return box.value; });
+        selectedStyleOrder = selectedStyleOrder.filter(function (id) { return checked.indexOf(id) >= 0; });
+        checked.forEach(function (id) { if (selectedStyleOrder.indexOf(id) < 0) selectedStyleOrder.push(id); });
+        return selectedStyleOrder.slice(0, 6);
+      }
+
+      function styleSelectionChanged(event) {
+        var checked = document.querySelectorAll('input[name="style-option"]:checked');
+        if (checked.length > 6) {
+          event.target.checked = false;
+          showToast('Chọn tối đa 6 phong cách.', 'warning');
+        } else if (checked.length === 0) {
+          event.target.checked = true;
+          showToast('Phải chọn ít nhất một phong cách.', 'warning');
+        } else if (event.target.checked) {
+          selectedStyleOrder.push(event.target.value);
+        }
+        selectedStyleIds();
+      }
+
+      function rewriteReplies() {
+        if (aiPending || sendPending || !telegramConnected || activeChatId === null || lastChatVersion == null || !(modelSelect.value || currentConfig.model)) return;
+        var currentDrafts = replyTextareas.map(function (textarea) { return textarea.value.trim(); }).filter(Boolean);
+        if (currentDrafts.some(function (text) { return text.length > 2000; })) {
+          showToast('Mỗi gợi ý viết lại phải tối đa 2000 ký tự.', 'warning');
+          return;
+        }
+        var previous = currentDrafts.slice(0, 3);
+        if (!previous.length) {
+          showToast('Hãy nhập hoặc tạo ít nhất một gợi ý trước khi viết lại.', 'warning');
+          return;
+        }
+        var chatId = activeChatId, seq = chatRequestSeq, version = lastChatVersion;
+        aiPending = true;
+        updateChatWarningState();
+        apiFetch('/api/chat/' + chatId + '/rewrite', { method: 'POST', body: Object.assign(currentModels(), { style: selectedStyle(), styles: selectedStyleIds(), intent: document.getElementById('reply-intent').value, version: version, previous: previous }) })
+          .then(function () {
+            if (activeChatId === chatId && chatRequestSeq === seq) pollTick();
+          })
+          .catch(function (err) { showToast('Không thể viết lại gợi ý: ' + err.message, 'error'); })
+          .then(function () { aiPending = false; updateChatWarningState(); });
+      }
+
+      function rewriteSingleReply(index, action, fromComposer) {
+        if (rewriteButtons[index].disabled || aiPending || sendPending) return;
+        var chatId = activeChatId, seq = chatRequestSeq, version = lastChatVersion;
+        var drafts = replyTextareas.map(function (textarea) { return textarea.value; });
+        var source=mobileSource, original=mobileComposer.value;
+        if (fromComposer) drafts[index]=original;
+        if (drafts.some(function (text) { return !text.trim() || text.length > 2000; })) return;
+        aiPending = true;
+        singleRewrite = { chatId: chatId, version: version };
+        replyRequestEpoch++;
+        updateChatWarningState();
+        apiFetch('/api/chat/' + chatId + '/rewrite', { method: 'POST', body: Object.assign(currentModels(), {
+          style: selectedStyle(), styles: selectedStyleIds(), intent: document.getElementById('reply-intent').value, action: action || '', version: version, previous: drafts, reply_index: index
+        }) })
+          .then(function () {
+            if (activeChatId !== chatId || chatRequestSeq !== seq) return;
+            return fetchChatDetails(chatId, seq, false, true).then(function(data){
+              if (!fromComposer || !data || data.version!==version || activeChatId!==chatId || chatRequestSeq!==seq ||
+                  latestContextVersion!==version || mobileSource!==source || mobileComposer.value!==original ||
+                  sendPending || !data.replies?.[index] || replyTextareas[index].value!==data.replies[index]) return;
+              mobileComposer.value=data.replies[index];
+              mobileSource={index:index,text:mobileComposer.value,version:version,signature:lastRepliesSignature};
+              sizeMobileDraft();
+            });
+          })
+          .catch(function (err) { showToast('Chưa tạo lại được gợi ý: ' + err.message, 'error'); })
+          .then(function () { singleRewrite = null; replyRequestEpoch++; aiPending = false; updateChatWarningState(); });
+      }
+
+      function sendReply(index, composer) {
+        var version = latestContextVersion;
+        if (!sendSupported || sendPending || !telegramConnected || activeChatId === null || version == null) return;
+        var field = composer || replyTextareas[index];
+        var text = field.value;
+        if (!text.trim()) { showToast('Nội dung tin nhắn đang trống.', 'warning'); return; }
+        if (text.length > 2000) { showToast('Tin nhắn vượt quá giới hạn 2000 ký tự.', 'warning'); return; }
+        var chatId = activeChatId, seq = chatRequestSeq;
+        var requestBytes = crypto.getRandomValues(new Uint8Array(16));
+        requestBytes[6] = (requestBytes[6] & 0x0f) | 0x40;
+        requestBytes[8] = (requestBytes[8] & 0x3f) | 0x80;
+        var requestHex = Array.from(requestBytes, function (byte) { return byte.toString(16).padStart(2, '0'); }).join('');
+        var requestId = requestHex.slice(0, 8) + '-' + requestHex.slice(8, 12) + '-' + requestHex.slice(12, 16) + '-' + requestHex.slice(16, 20) + '-' + requestHex.slice(20);
+        sendPending = true;
+        updateChatWarningState();
+        apiFetch('/api/chat/' + chatId + '/send', { method: 'POST', body: { text: text, version: version, request_id: requestId, reply_index: index } })
+          .then(function () {
+            if (activeChatId !== chatId || chatRequestSeq !== seq) return;
+            if (field.value === text) field.value = '';
+            if (composer) {
+              if(index!==null && mobileSourceIndex()===index) replyTextareas[index].value='';
+              mobileSource=null;sizeMobileDraft();
+            }
+            if (!contactDirty) loadContact(chatId, seq);
+            showToast('Tin nhắn đã được gửi.', 'success');
+            return fetchChatDetails(chatId, seq, true);
+          })
+          .catch(function (err) {
+            showToast('Gửi thất bại: ' + err.message + '. Nếu chưa rõ trạng thái, hãy kiểm tra ' + platformName + ' trước khi thử lại; ứng dụng không tự gửi lại.', 'error');
+          })
+          .then(function () { sendPending = false; updateChatWarningState(); });
+      }
+
+      // -------------------------------------------------------------
+      // Clipboard Copy with LAN HTTP Fallback
+      // -------------------------------------------------------------
+      function copyToClipboard(text, btnElement) {
+        if (!text) {
+          showToast('Nội dung phản hồi đang trống!', 'warning');
+          return;
+        }
+
+        function triggerSuccess() {
+          var original = btnElement.textContent;
+          btnElement.textContent = '✓ Đã chép!';
+          btnElement.classList.add('copied');
+          setTimeout(function () {
+            btnElement.textContent = original;
+            btnElement.classList.remove('copied');
+          }, 1800);
+        }
+
+        // Modern Clipboard API if available and in secure context
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(text).then(
+            triggerSuccess,
+            function () {
+              execCommandFallback(text, triggerSuccess);
+            }
+          );
+        } else {
+          execCommandFallback(text, triggerSuccess);
+        }
+      }
+
+      function execCommandFallback(text, onSuccess) {
+        var tempArea = document.createElement('textarea');
+        tempArea.value = text;
+        tempArea.style.position = 'fixed';
+        tempArea.style.top = '-9999px';
+        tempArea.style.left = '-9999px';
+        tempArea.setAttribute('readonly', '');
+        document.body.appendChild(tempArea);
+
+        tempArea.focus();
+        tempArea.select();
+
+        try {
+          var success = document.execCommand('copy');
+          if (success) {
+            onSuccess();
+          } else {
+            showToast('Trình duyệt không cho phép sao chép tự động', 'error');
+          }
+        } catch (e) {
+          showToast('Lỗi khi sao chép: ' + e.message, 'error');
+        } finally {
+          document.body.removeChild(tempArea);
+        }
+      }
+
+      // -------------------------------------------------------------
+      // Event Listeners Binding (Zero Inline Handlers)
+      // -------------------------------------------------------------
+      btnReloadModels.addEventListener('click', function () {
+        loadModels();
+      });
+
+      modelSelect.addEventListener('change', function () {
+        if (backupModelSelect.value && backupModelSelect.value === modelSelect.value) {
+          backupModelSelect.value = '';
+          showToast('Mô hình dự phòng phải khác mô hình chính.', 'warning');
+        }
+        updateChatWarningState();
+      });
+      backupModelSelect.addEventListener('change', function () {
+        if (backupModelSelect.value && backupModelSelect.value === modelSelect.value) {
+          backupModelSelect.value = '';
+          showToast('Mô hình dự phòng phải khác mô hình chính.', 'warning');
+        }
+      });
+      document.querySelectorAll('input[name="style-option"]').forEach(function (box) {
+        box.addEventListener('change', styleSelectionChanged);
+      });
+
+      btnSaveSettings.addEventListener('click', function () {
+        saveSettings();
+      });
+
+      aiEnabledCheckbox.addEventListener('change', function () {
+        updateChatWarningState();
+        saveSettings();
+      });
+
+      btnGenerateReplies.addEventListener('click', function () {
+        generateReplies();
+      });
+
+      btnRewriteReplies.addEventListener('click', rewriteReplies);
+
+      btnCopy1.addEventListener('click', function () {
+        copyToClipboard(replyTextarea1.value, btnCopy1);
+      });
+
+      btnCopy2.addEventListener('click', function () {
+        copyToClipboard(replyTextarea2.value, btnCopy2);
+      });
+
+      btnCopy3.addEventListener('click', function () {
+        copyToClipboard(replyTextarea3.value, btnCopy3);
+      });
+
+      sendButtons.forEach(function (button, index) {
+        button.addEventListener('click', function () { sendReply(index); });
+      });
+      rewriteButtons.forEach(function (button, index) { button.addEventListener('click', function () { rewriteSingleReply(index); }); });
+      replyTextareas.forEach(function (textarea) { textarea.addEventListener('input', updateChatWarningState); });
+
+      // -------------------------------------------------------------
+      // App Bootstrap
+      // -------------------------------------------------------------
+      document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') pollTick(); });
+      updateActiveChatUI();
+      loadModels();
+      startPolling();
+
+    })();
+  </script>
+</body>
+</html>
