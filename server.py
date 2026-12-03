@@ -534,11 +534,8 @@ class Engine:
         state = self.chat_state(chat_id)
         if (not self.config.enabled or chat_id not in self.config.watched or
                 time.monotonic() < self.retry_chats.get(chat_id, 0) or
-                not state['messages'] or
-                not state['messages'][-1].get('is_text', True)):
+                not state['messages']):
             return False
-        if len(state['messages']) >= 2 and all(m['out'] for m in state['messages'][-2:]):
-            return False  # Avoid another nudge after consecutive unanswered outgoing messages.
         with closing(sqlite3.connect(self.send_db)) as db:
             row = db.execute('SELECT activity_at, suggested FROM idle_suggestions WHERE chat_id=?', (chat_id,)).fetchone()
         return bool(row and not row[1] and (time.time() if now is None else now) - row[0] >= 86400)
