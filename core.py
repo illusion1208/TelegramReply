@@ -77,7 +77,8 @@ def build_prompt(messages, style, previous=None, followup=False, public_comment=
             'Không gán tính cách, không chẩn đoán, không suy đoán ý đồ xấu. '
             'hold là true nếu có dấu hiệu hiện tại của buồn hoặc giận, kể cả khi guess là "chưa rõ"; '
             'nếu chưa chắc, một trong 3 phương án hỏi thăm chân thành, không gán cảm xúc; khi viết lại riêng một ô, '
-            'ưu tiên ô đó nếu hai ô còn lại chưa có lời hỏi thăm. Chỉ đặt hold=false khi không thấy dấu hiệu cần giữ.'
+            'ưu tiên ô đó nếu hai ô còn lại chưa có lời hỏi thăm. Nếu chỉ là việc trung tính (hỏi file, hẹn giờ) '
+            'và không có dấu hiệu buồn/giận: hold=false, guess="chưa rõ", signals="". Thiếu lịch sử không phải dấu hiệu.'
         )
     if public_comment:
         system += (' Viết bình luận công khai cho Threads, mỗi phương án tối đa 500 ký tự. '
