@@ -34,7 +34,7 @@ class IdleFollowupTests(unittest.IsolatedAsyncioTestCase):
                 await engine.refresh(1)
                 self.assertFalse(engine.followup_due(1, now=base + 86399))
                 self.assertTrue(engine.followup_due(1, now=base + 86400))
-                result = ReplyResult(['Dạo này sao rồi?', 'Hôm nay thế nào?', 'Bữa nay rảnh không?'])
+                result = ReplyResult(['Dạo này sao rồi?', 'Hôm nay thế nào?', 'Bữa nay rảnh không?', 'Hôm nay có gì vui không?'])
                 engine.pending.add(1)
                 engine.last_call.clear()
                 with patch('server.request_replies', return_value=result) as ai, patch('server.asyncio.sleep', new_callable=AsyncMock):

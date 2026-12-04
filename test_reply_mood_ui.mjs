@@ -43,3 +43,24 @@ test('an older concurrent chat read cannot restore the note after a newer read c
   assert.deepEqual(observed, [null]);
   assert.equal(c.latestContextVersion, 12);
 });
+
+test('fourth recommendation displays as plain text and hides when a draft is edited', () => {
+  const box = {textContent: '', classList: {toggle(_, hidden) { box.hidden = hidden; }}};
+  const labels = ['Tiếp nối', 'Góc khác', 'Sáng tạo: Cách nói', 'Sáng tạo: Ý mới'];
+  const ranked = ['A', 'B', 'C', 'D'];
+  const context = vm.createContext({
+    document: {getElementById: () => box}, replyLabels: labels, rankedReplies: ranked,
+    replyRecommendation: {slot: 4, reason: '<note>'}, replyTextareas: ranked.map(value => ({value})),
+    mobileComposer: {value: 'D'},
+  });
+  vm.runInContext(html.slice(html.indexOf('      function renderBest('), html.indexOf('      function clearChatReader(')), context);
+  context.renderBest(3);
+  assert.match(box.textContent, /4 · Sáng tạo: Ý mới — <note>/);
+  assert.equal(box.hidden, false);
+  context.mobileComposer.value = 'D edited';
+  context.renderBest(3);
+  assert.equal(box.hidden, true);
+  context.replyTextareas[3].value = 'D edited';
+  context.renderBest(null);
+  assert.equal(box.textContent, '');
+});

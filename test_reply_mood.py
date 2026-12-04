@@ -52,9 +52,9 @@ class MoodParsingTests(unittest.TestCase):
 
     def test_model_cannot_put_private_note_in_sendable_draft(self):
         raw = json.dumps({'mood': DISTRESS, 'hold': True,
-                          'replies': ['Nhận xét: ' + DISTRESS['guess'], *REPLIES[1:]]})
+                          'replies': ['Nhận xét: ' + DISTRESS['guess'], *REPLIES[1:], 'Phương án khác']})
         config = ('http://localhost/v1', 'fixture', '', True, 'natural')
-        for payload in (raw, json.dumps({'replies': ['Nhận xét riêng: vui', *REPLIES[1:]]})):
+        for payload in (raw, json.dumps({'replies': ['Nhận xét riêng: vui', *REPLIES[1:], 'Phương án khác']})):
             with patch('ai.request_completion', return_value=payload):
                 with self.assertRaisesRegex(ValueError, 'nhận xét riêng'):
                     request_replies(config, [])

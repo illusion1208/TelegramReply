@@ -182,12 +182,12 @@ class MemoryAndPromptTests(unittest.TestCase):
         self.assertEqual(len(payload['style_samples']), 60)
         self.assertEqual(payload['intent'], personal['intent'])
         self.assertIn('không ép cãi', prompt[0]['content'])
-        reply = {'choices': [{'finish_reason': 'stop', 'message': {'content': '["a","b","c"]'}}]}
+        reply = {'choices': [{'finish_reason': 'stop', 'message': {'content': '["a","b","c","d"]'}}]}
         opener = Mock()
         opener.open.return_value = io.BytesIO(json.dumps(reply).encode())
         with patch('ai.urllib.request.build_opener', return_value=opener):
             self.assertEqual(request_replies(('http://localhost/v1', 'test', '', True, 'natural'),
-                                             messages, previous, personalization=personal).replies, ['a','b','c'])
+                                             messages, previous, personalization=personal).replies, ['a','b','c','d'])
         self.assertLess(len(opener.open.call_args.args[0].data), MAX_REQUEST_BYTES)
         self.assertRaises(ValueError, request_completion, 'http://localhost/v1', 'x', '', ['x'*MAX_REQUEST_BYTES], .2)
         opener.open.return_value = io.BytesIO(b'x'*(MAX_RESPONSE_BYTES+1))

@@ -262,6 +262,7 @@
       .pick-options {order:-4;}
       .pick-options strong {margin-right:auto;font-size:14px;}
       #draft-status {order:-3;}
+      #reply-best {margin:4px 0;color:var(--teal-primary);font-size:12px;font-weight:700;overflow-wrap:anywhere;}
       #reply-mood {margin:4px 0;color:var(--text-muted);font-size:12px;line-height:1.35;overflow-wrap:anywhere;}
       .reply-card {flex-direction:column;align-items:stretch;border:0;border-bottom:1px solid var(--border-subtle);border-radius:0;padding:0;gap:0;}
       .reply-card>.reply-textarea,.reply-card-header,.reply-card>.quick-actions,.suggestions-header,.intent-label {display:none;}
@@ -570,7 +571,7 @@
                 <h3>Gợi ý trả lời từ AI</h3>
                 <span class="chat-meta-text">Sửa trực tiếp trước khi gửi</span>
                 <button type="button" id="btn-generate-replies" class="btn-generate" disabled><span>⚡</span><span>Tạo gợi ý</span></button>
-                <button type="button" id="btn-rewrite-replies" class="btn-secondary" disabled title="Tạo phương án khác cho cả ba gợi ý hiện tại">Tạo lại cả 3</button>
+                <button type="button" id="btn-rewrite-replies" class="btn-secondary" disabled title="Tạo phương án khác cho tất cả gợi ý hiện tại">Tạo lại tất cả</button>
               </div>
 
               <label class="intent-label" for="reply-intent">Ý anh muốn nói (không bắt buộc)
@@ -578,6 +579,7 @@
               </label>
               <p id="draft-status" role="status" aria-live="polite" class="hidden" style="font-size:13px;color:var(--text-muted);padding:8px 0"></p>
               <p id="reply-mood" class="hidden"></p>
+              <p id="reply-best" class="hidden"></p>
               <div class="suggestions-grid">
                 <!-- Suggestion 1 -->
                 <div class="reply-card">
@@ -604,12 +606,22 @@
                 <!-- Suggestion 3 -->
                 <div class="reply-card">
                   <div class="reply-card-header">
-                    <span class="reply-label" title="Liên tưởng hoặc mở chuyện mới có liên hệ">3 · Sáng tạo</span>
+                    <span class="reply-label" title="Đổi cách nói, vẫn bám ý đang nói">3 · Sáng tạo: Cách nói</span>
                     <button type="button" id="btn-rewrite-3" class="btn-copy btn-rewrite-card" aria-label="Tạo lại gợi ý 3" disabled>Tạo lại</button>
                     <button type="button" id="btn-copy-3" class="btn-copy">Sao chép</button>
                     <button type="button" id="btn-send-3" class="btn-copy btn-send" disabled>Gửi</button>
                   </div>
                   <textarea id="reply-textarea-3" aria-label="Sửa gợi ý 3" class="reply-textarea" rows="2" maxlength="2000" placeholder="Gợi ý phản hồi 3..."></textarea><div class="quick-actions" aria-label="Chỉnh nhanh gợi ý 3"><button type="button" class="btn-copy" data-reply="2" data-action="tease" disabled>Trêu nhẹ</button></div>
+                </div>
+                <!-- Suggestion 4 -->
+                <div class="reply-card hidden" id="reply-card-4">
+                  <div class="reply-card-header">
+                    <span class="reply-label" title="Thử một nhánh mới có liên quan">4 · Sáng tạo: Ý mới</span>
+                    <button type="button" id="btn-rewrite-4" class="btn-copy btn-rewrite-card" aria-label="Tạo lại gợi ý 4" disabled>Tạo lại</button>
+                    <button type="button" id="btn-copy-4" class="btn-copy">Sao chép</button>
+                    <button type="button" id="btn-send-4" class="btn-copy btn-send" disabled>Gửi</button>
+                  </div>
+                  <textarea id="reply-textarea-4" aria-label="Sửa gợi ý 4" class="reply-textarea" rows="2" maxlength="2000" placeholder="Gợi ý phản hồi 4..."></textarea><div class="quick-actions" aria-label="Chỉnh nhanh gợi ý 4"><button type="button" class="btn-copy" data-reply="3" data-action="tease" disabled>Trêu nhẹ</button></div>
                 </div>
               </div>
               <div class="pick-options"><strong id="phone-picks">Gợi ý</strong><button type="button" id="phone-generate">Tạo gợi ý</button><button type="button" id="phone-pick-tools" aria-expanded="false">Tùy chọn</button></div>
@@ -678,7 +690,7 @@
         document.getElementById('list-section-title').textContent = isThreadsAPI ? 'Bài đã chọn' : 'Tin nhắn riêng';
         document.querySelector('.chats-heading p').textContent = isThreadsAPI ? 'Chọn bài để sửa và gửi một trong 3 gợi ý' : 'Chọn người để xem tin cũ và gợi ý mới';
         document.querySelector('#no-chat-view h2').textContent = isThreadsAPI ? 'Một câu trả lời, đúng chất anh' : 'Tiếp nối câu chuyện';
-        document.querySelector('#no-chat-view > p').textContent = isThreadsAPI ? 'Nhập từ khóa bên trái, tick bài muốn bình luận để nhận 3 gợi ý. Anh sửa và chọn Gửi khi sẵn sàng.' : 'Chọn hội thoại bên trái để đọc tin cũ, sửa hoặc sao chép ba gợi ý AI.';
+        document.querySelector('#no-chat-view > p').textContent = isThreadsAPI ? 'Nhập từ khóa bên trái, tick bài muốn bình luận để nhận 3 gợi ý. Anh sửa và chọn Gửi khi sẵn sàng.' : 'Chọn hội thoại bên trái để đọc tin cũ, sửa hoặc sao chép gợi ý AI.';
         var steps = document.createElement('div'); steps.className = 'threads-start-steps';
         (isThreadsAPI ? ['01 · Kết nối token có quyền tìm kiếm Threads API.', '02 · Nhập từ khóa, tick bài để tạo 3 gợi ý bình luận.', '03 · Sửa hoặc tạo lại từng gợi ý, rồi bấm Gửi để bình luận công khai.'] : ['01 · Đăng nhập tài khoản qua trình duyệt server một lần.', '02 · Mở hội thoại để xem lịch sử và gợi ý theo ngữ cảnh.', '03 · Sửa, tạo lại hoặc sao chép lời nhắn để gửi trên Threads.']).forEach(function (text) { var step = document.createElement('p'); step.textContent = text; steps.appendChild(step); });
         document.getElementById('no-chat-view').appendChild(steps);
@@ -880,17 +892,17 @@
       var messageItems = document.getElementById('chat-message-items');
       var sendRecipient = document.getElementById('send-recipient');
 
-      var replyTextarea1 = document.getElementById('reply-textarea-1');
-      var replyTextarea2 = document.getElementById('reply-textarea-2');
-      var replyTextarea3 = document.getElementById('reply-textarea-3');
-      var btnCopy1 = document.getElementById('btn-copy-1');
-      var btnCopy2 = document.getElementById('btn-copy-2');
-      var btnCopy3 = document.getElementById('btn-copy-3');
-      var replyTextareas = [replyTextarea1, replyTextarea2, replyTextarea3];
+      var replySlots = [1, 2, 3, 4];
+      var replyLabels = ['Tiếp nối', 'Góc khác', 'Sáng tạo: Cách nói', 'Sáng tạo: Ý mới'];
+      function replyElements(prefix) { return replySlots.map(function (i) { return document.getElementById(prefix + i); }); }
+      var replyTextareas = replyElements('reply-textarea-');
       if (isThreadsAPI) replyTextareas.forEach(function (textarea) { textarea.maxLength = 500; });
-      var copyButtons = [btnCopy1, btnCopy2, btnCopy3];
-      var sendButtons = [1, 2, 3].map(function (i) { return document.getElementById('btn-send-' + i); });
-      var rewriteButtons = [1, 2, 3].map(function (i) { return document.getElementById('btn-rewrite-' + i); });
+      var copyButtons = replyElements('btn-copy-');
+      var sendButtons = replyElements('btn-send-');
+      var rewriteButtons = replyElements('btn-rewrite-');
+      var lastReplySlots = 0;
+      var replyRecommendation = null;
+      var rankedReplies = [];
       var mobileComposer = document.getElementById('phone-draft');
       var mobileSend = document.getElementById('phone-send');
       var mobilePicks = document.getElementById('phone-picks');
@@ -899,7 +911,7 @@
       var cardDraftRefs = [];
       var mobileRows = replyTextareas.map(function (field, i) {
         var button = document.createElement('button');button.type='button';button.className='pick-row';
-        var label=document.createElement('small');label.textContent=['Tiếp nối','Góc khác','Sáng tạo'][i];
+        var label=document.createElement('small');label.textContent=replyLabels[i];
         button.append(label,document.createElement('span'));
         button.addEventListener('click', function(){ chooseMobileReply(i); });
         field.parentElement.prepend(button);
@@ -925,6 +937,7 @@
       }
       function syncMobileComposer() {
         var count=0, selected=mobileSourceIndex();
+        renderBest(selected);
         mobileRows.forEach(function(button,i){
           var text=replyTextareas[i].value;
           button.hidden=!text.trim();button.disabled=sendPending || !text.trim();
@@ -1667,14 +1680,15 @@
 
       function updateChatWarningState() {
         document.getElementById('contact-fields').disabled = !contactLoaded || aiPending || sendPending;
+        var incompleteDrafts = !lastReplySlots || replyTextareas.slice(0, lastReplySlots).some(function (t) { return !t.value.trim(); });
         document.querySelectorAll('[data-action]').forEach(function (button) {
-          button.disabled = !telegramConnected || activeChatId === null || aiPending || sendPending || lastChatVersion == null || !replyTextareas.every(function (t) { return t.value.trim(); });
+          button.disabled = Number(button.dataset.reply) >= lastReplySlots || !telegramConnected || activeChatId === null || aiPending || sendPending || lastChatVersion == null || incompleteDrafts;
         });
 
         replyTextareas.forEach(function (textarea) { textarea.readOnly = sendPending; });
-        rewriteButtons.forEach(function (button) {
-          button.disabled = !telegramConnected || activeChatId === null || aiPending || sendPending || lastChatVersion == null ||
-            !(modelSelect.value || currentConfig.model) || replyTextareas.some(function (textarea) { return !textarea.value.trim(); });
+        rewriteButtons.forEach(function (button, index) {
+          button.disabled = index >= lastReplySlots || !telegramConnected || activeChatId === null || aiPending || sendPending || lastChatVersion == null ||
+            !(modelSelect.value || currentConfig.model) || incompleteDrafts;
         });
         if (activeChatId === null) {
           chatWarningBanner.classList.add('hidden');
@@ -1713,8 +1727,25 @@
         note.classList.toggle('hidden', !text);
       }
 
+      function renderBest(selected) {
+        var note = document.getElementById('reply-best');
+        var best = replyRecommendation;
+        var unchanged = rankedReplies.every(function (text, i) { return replyTextareas[i].value === text; });
+        var changedInComposer = selected !== null && mobileComposer.value !== rankedReplies[selected];
+        var text = best && unchanged && !changedInComposer
+          ? 'Hợp nhất lúc này: ' + best.slot + ' · ' + replyLabels[best.slot - 1] + ' — ' + best.reason
+          : '';
+        if (note.textContent !== text) note.textContent = text;
+        note.classList.toggle('hidden', !text);
+      }
+
       function clearChatReader() {
         renderMood(null);
+        replyRecommendation = null;
+        rankedReplies = [];
+        lastReplySlots = 0;
+        document.getElementById('reply-card-4').classList.add('hidden');
+        renderBest(null);
         cardDraftRefs=[];mobileSource=null;mobileComposer.value='';sizeMobileDraft();
         activeChatView.classList.remove('pick-tools');mobileTools.setAttribute('aria-expanded','false');
         activeChatView.classList.remove('chat-info-open');
@@ -1734,9 +1765,7 @@
         document.getElementById('contact-learn_edits').checked = false;
 
         messageItems.replaceChildren();
-        replyTextarea1.value = '';
-        replyTextarea2.value = '';
-        replyTextarea3.value = '';
+        replyTextareas.forEach(function (textarea) { textarea.value = ''; });
         sendRecipient.textContent = 'Chọn hội thoại để gửi';
       }
 
@@ -1768,6 +1797,9 @@
             var replies = Array.isArray(chatData.replies) ? chatData.replies : [];
             var newSignature = replies.join('###__###');
             renderMood(chatData.mood);
+            replyRecommendation = chatData.best || null;
+            rankedReplies = replies;
+            lastReplySlots = replies.length;
 
             var hasOldDraft = replyTextareas.some(function (textarea) { return textarea.value.trim(); });
             var draftStatus = document.getElementById('draft-status');
@@ -1778,15 +1810,14 @@
             // Retain user's drafts if server version and replies haven't changed!
             if (chatData.version !== lastChatVersion || newSignature !== lastRepliesSignature) {
               var drafts = preserveDrafts || (!replies.length && hasOldDraft) ? replyTextareas.map(function (textarea) { return textarea.value; }) : null;
-              replyTextarea1.value = replies[0] || '';
-              replyTextarea2.value = replies[1] || '';
-              replyTextarea3.value = replies[2] || '';
+              replyTextareas.forEach(function (textarea, index) { textarea.value = replies[index] || ''; });
               if (drafts) replyTextareas.forEach(function (textarea, index) { textarea.value = drafts[index]; });
               else cardDraftRefs = chatData.draft_refs || [];
 
               lastChatVersion = replies.length ? chatData.version : null;
               lastRepliesSignature = newSignature;
             }
+            document.getElementById('reply-card-4').classList.toggle('hidden', lastReplySlots < 4 && !replyTextareas[3]?.value.trim());
             updateChatWarningState();
             if (followLatest) chatMessagesStream.scrollTop = chatMessagesStream.scrollHeight;
             return chatData;
@@ -1801,6 +1832,8 @@
               return;
             }
             renderMood(null);
+            replyRecommendation = null;
+            renderBest(null);
             activeChatStatusBadge.textContent = 'Lỗi tải dữ liệu';
             showToast('Lỗi nạp tin nhắn: ' + err.message, 'error');
           });
@@ -1924,7 +1957,7 @@
           showToast('Mỗi gợi ý viết lại phải tối đa 2000 ký tự.', 'warning');
           return;
         }
-        var previous = currentDrafts.slice(0, 3);
+        var previous = currentDrafts;
         if (!previous.length) {
           showToast('Hãy nhập hoặc tạo ít nhất một gợi ý trước khi viết lại.', 'warning');
           return;
@@ -1943,7 +1976,7 @@
       function rewriteSingleReply(index, action, fromComposer) {
         if (rewriteButtons[index].disabled || aiPending || sendPending) return;
         var chatId = activeChatId, seq = chatRequestSeq, version = lastChatVersion;
-        var drafts = replyTextareas.map(function (textarea) { return textarea.value; });
+        var drafts = replyTextareas.slice(0, lastReplySlots).map(function (textarea) { return textarea.value; });
         var source=mobileSource, original=mobileComposer.value;
         if (fromComposer) drafts[index]=original;
         if (drafts.some(function (text) { return !text.trim() || text.length > 2000; })) return;
@@ -2103,16 +2136,8 @@
 
       btnRewriteReplies.addEventListener('click', rewriteReplies);
 
-      btnCopy1.addEventListener('click', function () {
-        copyToClipboard(replyTextarea1.value, btnCopy1);
-      });
-
-      btnCopy2.addEventListener('click', function () {
-        copyToClipboard(replyTextarea2.value, btnCopy2);
-      });
-
-      btnCopy3.addEventListener('click', function () {
-        copyToClipboard(replyTextarea3.value, btnCopy3);
+      copyButtons.forEach(function (button, index) {
+        button.addEventListener('click', function () { copyToClipboard(replyTextareas[index].value, button); });
       });
 
       sendButtons.forEach(function (button, index) {

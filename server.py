@@ -22,7 +22,7 @@ from telethon import TelegramClient, events
 from telethon.errors import FloodWaitError
 
 from ai import request_contact_memory, request_models, request_replies
-from core import CONTEXT_LIMIT, HUMAN_SOURCES, STYLE_LIMIT, STYLE_MAX_CHARS, STYLE_SCAN_LIMIT, STYLES
+from core import CONTEXT_LIMIT, HUMAN_SOURCES, PUBLIC_REPLY_COUNT, REPLY_COUNT, STYLE_LIMIT, STYLE_MAX_CHARS, STYLE_SCAN_LIMIT, STYLES
 
 
 class ManualRequest(BaseModel):
@@ -59,16 +59,16 @@ class Settings(ManualRequest):
 
 class RewriteRequest(ManualRequest):
     version: int = Field(ge=0)
-    previous: list[str] = Field(min_length=1, max_length=3)
-    reply_index: int | None = Field(default=None, ge=0, le=2)
+    previous: list[str] = Field(min_length=1, max_length=REPLY_COUNT)
+    reply_index: int | None = Field(default=None, ge=0, le=REPLY_COUNT - 1)
     action: Literal['', 'natural', 'shorter', 'direct', 'tease'] = ''
 
     @model_validator(mode='after')
     def selected_reply_valid(self):
         if self.action and self.reply_index is None:
             raise ValueError('Chỉnh nhanh cần chọn một gợi ý')
-        if self.reply_index is not None and len(self.previous) != 3:
-            raise ValueError('Tạo lại từng ô cần đủ 3 bản nháp hiện tại')
+        if self.reply_index is not None and (len(self.previous) < PUBLIC_REPLY_COUNT or self.reply_index >= len(self.previous)):
+            raise ValueError('Tạo lại từng ô cần đủ các bản nháp hiện tại')
         return self
 
     @field_validator('previous')
@@ -83,7 +83,7 @@ class SendRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     text: str = Field(min_length=1, max_length=2000)
     version: int = Field(ge=0)
-    reply_index: int | None = Field(default=None, ge=0, le=2)
+    reply_index: int | None = Field(default=None, ge=0, le=REPLY_COUNT - 1)
     draft_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}:[0-9a-f]{64}$")
     request_id: str = Field(pattern=r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 
@@ -188,6 +188,7 @@ class Engine:
         state['replies'] = []
         state['source_replies'] = []
         state['mood'] = None
+        state['best'] = None
         state.pop('auto_hold_reason', None)
         state['reply_kind'] = 'reply'
         state['status'] = 'Ngữ cảnh thay đổi; đang cập nhật'
@@ -603,8 +604,13 @@ class Engine:
         state = self.chat_state(chat_id)
         if not state['messages']:
             return
+        public_comment = getattr(self, 'targets', {}).get(chat_id, {}).get('type') in ('public_post', 'comment', 'post')
+        if public_comment:
+            if reply_index is not None and reply_index >= PUBLIC_REPLY_COUNT:
+                raise HTTPException(422, 'Bình luận công khai chỉ có 3 gợi ý')
+            if previous:
+                previous = previous[:PUBLIC_REPLY_COUNT]
         revision = state['version']
-        source_drafts = state.get('source_replies', []).copy()
         config = self.config.model_dump()
         choice = manual.model_dump() if manual else config
         state['status'] = 'Đang chờ lượt AI…'
@@ -629,7 +635,6 @@ class Engine:
             state['status'] = 'Đang tạo gợi ý…'
             profile = self.contact_context(chat_id)['profile']
             samples = await self.style_samples(chat_id, profile['learn_edits'])
-            public_comment = getattr(self, 'targets', {}).get(chat_id, {}).get('type') in ('public_post', 'comment', 'post')
             candidates = [choice['model']] + ([choice['backup_model']] if choice.get('backup_model') else [])
             for index, selected in enumerate(candidates):
                 if revision != state['version'] or config != self.config.model_dump():
@@ -672,7 +677,7 @@ class Engine:
                     state.pop('auto_hold_reason', None)
                 replies = result.replies
                 if reply_index is not None:
-                    sources = source_drafts if len(source_drafts) == 3 else ['', '', '']
+                    sources = (state.get('source_replies', []) + [''] * len(previous))[:len(previous)]
                     sources[reply_index] = replies[reply_index]
                     state['source_replies'] = sources
                     drafts = previous.copy()
@@ -680,10 +685,11 @@ class Engine:
                     replies = drafts
                 if reply_index is None:
                     state['source_replies'] = replies.copy()
+                state['best'] = result.best if private and [text.strip() for text in replies] == result.replies else None
                 state['replies'] = replies
                 state['reply_kind'] = 'followup' if followup else 'reply'
                 state['used_model'] = selected
-                state['status'] = ('Gợi chuyện sau 24 giờ · chờ anh duyệt gửi · ' if followup else 'Có 3 gợi ý · ') + selected
+                state['status'] = ('Gợi chuyện sau 24 giờ · chờ anh duyệt gửi · ' if followup else f'Có {len(replies)} gợi ý · ') + selected
                 if followup:
                     with closing(sqlite3.connect(self.send_db)) as db, db:
                         db.execute('UPDATE idle_suggestions SET suggested=1, drafts=? WHERE chat_id=?',
@@ -1025,7 +1031,7 @@ def create_app(engine, token=None, start_engine=True, threads_engine=None, threa
             length = int(request.headers.get('content-length', '0'))
         except ValueError:
             return Response(status_code=400)
-        if length > 16384:
+        if length > (65536 if request.url.path.endswith('/rewrite') else 16384):
             return Response(status_code=413)
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'

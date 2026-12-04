@@ -1,7 +1,7 @@
 import json
 import re
 import urllib.request
-from core import build_memory_prompt, build_prompt, parse_memory, parse_replies, valid_endpoint
+from core import PUBLIC_REPLY_COUNT, REPLY_COUNT, build_memory_prompt, build_prompt, parse_memory, parse_replies, valid_endpoint
 
 MAX_REQUEST_BYTES = 256 * 1024
 MAX_RESPONSE_BYTES = 128 * 1024
@@ -34,16 +34,29 @@ def request_replies(config, messages, previous=None, followup=False, public_comm
     if not enabled:
         raise ValueError('Cần bật AI')
     prompt = build_prompt(messages, style, previous, followup=followup, public_comment=public_comment, personalization=personalization)
-    result = parse_replies(request_completion(base, model, key, prompt, temperature=0.7))
+    count = PUBLIC_REPLY_COUNT if public_comment else REPLY_COUNT
+    result = parse_replies(request_completion(base, model, key, prompt, temperature=0.7), count)
+    effective = result.replies
+    index = (personalization or {}).get('reply_index')
+    if index is not None and previous:
+        effective = previous.copy()
+        effective[index] = result.replies[index]
+    if len(effective) == REPLY_COUNT and index in (None, 2, 3):
+        creative = [re.sub(r'[\W_]+', ' ', text.casefold()).strip() or text.strip()
+                    for text in effective[2:]]
+        if creative[0] == creative[1]:
+            raise ValueError('Hai gợi ý sáng tạo bị trùng')
     if not (followup or public_comment):
         mood = result.mood or {}
         guess = mood.get('guess', '').casefold()
         signals = mood.get('signals', '').casefold()
+        reason = (result.best or {}).get('reason', '').casefold()
         for reply in result.replies:
             body = ' '.join(reply.casefold().split())
             copied_guess = guess not in ('', 'chưa rõ') and (body == guess or (len(guess.split()) >= 3 and guess in body))
-            note_label = re.search(r'\b(nhận xét riêng|nhận xét tâm trạng|độ tin cậy|mood)\s*:', body)
-            if note_label or copied_guess or (len(signals) >= 18 and signals in body):
+            note_label = re.search(r'\b(nhận xét riêng|nhận xét tâm trạng|độ tin cậy|mood|hợp nhất lúc này)\s*:', body)
+            if (note_label or copied_guess or (len(signals) >= 18 and signals in body)
+                    or (reason and (reason == body or (len(reason) >= 18 and reason in body)))):
                 raise ValueError('AI đã trộn nhận xét riêng vào bản nháp')
     return result
 
