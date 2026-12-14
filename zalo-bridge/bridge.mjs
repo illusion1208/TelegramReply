@@ -8,6 +8,8 @@ import {Zalo, ThreadType, SyncDeviceStatus, SyncMessageStatus, LoginQRCallbackEv
 
 const fail = (status, message) => Object.assign(new Error(message), {status});
 const wireId = x => typeof x === 'string' ? x : Number.isSafeInteger(x) ? String(x) : '';
+const confirmedRecall = '[Tin nhắn đã thu hồi]';
+const legacyRecall = '[Chưa xác minh được trạng thái tin nhắn]';
 const cleanName = x => typeof x === 'string' && x.trim() !== 'Người dùng Zalo' ? x.trim().slice(0,150) : '';
 function safeMedia(kind, value) {
   if (!['image','sticker'].includes(kind) || typeof value !== 'string' || value.length>4096 || /[\x00-\x20]/.test(value)) return null;
@@ -30,8 +32,27 @@ export function createBridge({dataDir, zaloFactory = () => new Zalo({selfListen:
     CREATE TABLE IF NOT EXISTS messages(chat_id TEXT,id TEXT,out INTEGER,text TEXT,is_text INTEGER,ts INTEGER,PRIMARY KEY(chat_id,id));
     CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT);
     CREATE TABLE IF NOT EXISTS revoked(chat_id TEXT,id TEXT,PRIMARY KEY(chat_id,id));
+    CREATE TABLE IF NOT EXISTS unverified_revokes(chat_id TEXT,id TEXT,PRIMARY KEY(chat_id,id));
     CREATE TABLE IF NOT EXISTS sends(request_id TEXT PRIMARY KEY,chat_id TEXT,digest TEXT,message_id TEXT);`);
   if (!db.prepare('PRAGMA table_info(messages)').all().some(row=>row.name==='media')) db.exec("ALTER TABLE messages ADD COLUMN media TEXT NOT NULL DEFAULT ''");
+  // The old bridge recorded exact and whole-chat recalls identically.
+  if (!db.prepare("SELECT 1 FROM meta WHERE key='recall_labels_v2'").get()) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec('INSERT INTO unverified_revokes SELECT chat_id,id FROM revoked');
+      db.prepare(`INSERT INTO events(body)
+        SELECT json_object('chat_id',m.chat_id,'message',json_object(
+          'id',m.id,'out',json(CASE WHEN m.out THEN 'true' ELSE 'false' END),
+          'text',?,'is_text',json('false'),'media',NULL,'timestamp_ms',m.ts,'source','history'))
+        FROM messages m JOIN unverified_revokes u ON u.chat_id=m.chat_id AND u.id=m.id`).run(legacyRecall);
+      db.prepare(`UPDATE messages SET text=?,is_text=0,media=''
+        WHERE (chat_id,id) IN (SELECT chat_id,id FROM unverified_revokes)`).run(legacyRecall);
+      db.exec("INSERT INTO meta VALUES ('recall_labels_v2','1'); COMMIT");
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
   const getOwner = () => db.prepare("SELECT value FROM meta WHERE key='owner'").get()?.value || '';
   let api = null, pending = null, closed = false, historyTimer=null, historyCursor='', historyPages=0;
   let state = {connected:false,status:'idle',error:'',account:db.prepare("SELECT value FROM meta WHERE key='account'").get()?.value || '',qr_image:'', connection_id:0,last_close_code:null,history_status:'idle',history_received:0,history_batches:0,history_skipped:0};
@@ -110,7 +131,10 @@ export function createBridge({dataDir, zaloFactory = () => new Zalo({selfListen:
     message = {...message,media:safeMedia(message.media?.kind,message.media?.url)};
     name = cleanName(name);
     if (name) db.prepare('UPDATE chats SET name=? WHERE id=?').run(name,chat);
-    if(db.prepare('SELECT 1 FROM revoked WHERE chat_id=? AND id=?').get(chat,message.id)) {message={...message,text:'[Tin nhắn đã thu hồi / ngữ cảnh cần đồng bộ lại]',is_text:false,media:null};}
+    if (db.prepare('SELECT 1 FROM revoked WHERE chat_id=? AND id=?').get(chat,message.id)) {
+      const unverified = db.prepare('SELECT 1 FROM unverified_revokes WHERE chat_id=? AND id=?').get(chat,message.id);
+      message = {...message,text:unverified ? legacyRecall : confirmedRecall,is_text:false,media:null};
+    }
     const prior = db.prepare('SELECT * FROM messages WHERE chat_id=? AND id=?').get(chat, message.id);
     const media = message.media ? JSON.stringify(message.media) : '';
     if (prior && prior.text === message.text && !!prior.is_text === message.is_text && prior.media === media) {resolveMissingNames();return;}
@@ -255,15 +279,14 @@ export function createBridge({dataDir, zaloFactory = () => new Zalo({selfListen:
       else state.history_status=state.history_received ? 'complete' : 'empty';
     });
     candidate.listener.on('undo', m => {
-      if(!current() || !state.connected || m.isGroup || !validId(m.threadId)) return;
+      if (!current() || !state.connected || m.isGroup) return;
+      const chat = wireId(m.threadId);
       const id = wireId(m.data?.content?.globalMsgId);
-      const old = validId(id) && db.prepare('SELECT * FROM messages WHERE chat_id=? AND id=?').get(m.threadId,id);
-      // Without a trustworthy target ID, redact cached context rather than quote recalled text.
-      const rows = old ? [old] : db.prepare('SELECT * FROM messages WHERE chat_id=?').all(m.threadId);
-      for(const row of rows) {
-        db.prepare('INSERT OR IGNORE INTO revoked VALUES (?,?)').run(m.threadId,row.id);
-        store(m.threadId,{id:row.id,out:!!row.out,text:'[Tin nhắn đã thu hồi / ngữ cảnh cần đồng bộ lại]',is_text:false,timestamp_ms:row.ts,source:'history'});
-      }
+      if (!validId(chat) || !/^[1-9][0-9]{0,19}$/.test(id)) return;
+      db.prepare('INSERT OR IGNORE INTO revoked VALUES (?,?)').run(chat,id);
+      db.prepare('DELETE FROM unverified_revokes WHERE chat_id=? AND id=?').run(chat,id);
+      const old = db.prepare('SELECT out,ts FROM messages WHERE chat_id=? AND id=?').get(chat,id);
+      if (old) store(chat,{id,out:!!old.out,text:confirmedRecall,is_text:false,timestamp_ms:old.ts,source:'recall'});
     });
     candidate.listener.on('connected', () => {
       if(!current()) return;

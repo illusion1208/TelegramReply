@@ -178,9 +178,11 @@ class ZaloEngine(Engine):
             stamp = None
         is_text = message.get('is_text') is True
         media = safe_media(message.get('media')) if not is_text else None
-        labels = {'[Ảnh]', '[Sticker]', '[Tin nhắn thoại]', '[Nội dung chưa hỗ trợ]', '[Tin nhắn đã thu hồi / ngữ cảnh cần đồng bộ lại]'}
+        removed = {'[Tin nhắn đã thu hồi / ngữ cảnh cần đồng bộ lại]',
+                   '[Tin nhắn đã thu hồi]', '[Chưa xác minh được trạng thái tin nhắn]'}
+        labels = removed | {'[Ảnh]', '[Sticker]', '[Tin nhắn thoại]', '[Nội dung chưa hỗ trợ]'}
         text = str(message.get('text', ''))[:8000] if is_text else message.get('text') if isinstance(message.get('text'), str) and message.get('text') in labels else '[Nội dung chưa hỗ trợ]'
-        if text == '[Tin nhắn đã thu hồi / ngữ cảnh cần đồng bộ lại]':
+        if text in removed:
             media = None
         encoded_media = json.dumps(media) if media else ''
         with closing(sqlite3.connect(self.send_db)) as db, db:
@@ -239,7 +241,7 @@ class ZaloEngine(Engine):
                     message = event['message']
                     ordinal, fresh = self.store_message(chat_id, message)
                     stamp = message.get('timestamp_ms')
-                    if message['out'] or (not fresh and message.get('is_text') is not True):
+                    if message.get('source') == 'recall' or message['out'] or (not fresh and message.get('is_text') is not True):
                         self.live_incoming.pop(chat_id, None)
                     elif (allow_live and fresh and message.get('source') == 'live' and message.get('is_text') is True
                           and type(stamp) in (int,float) and 0 <= time.time()-stamp/1000 <= 120):
