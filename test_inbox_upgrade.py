@@ -50,3 +50,14 @@ class InboxUpgradeTests(unittest.TestCase):
             self.second.bridge.call.assert_awaited_with('POST','/sync-phone',{'days':valid})
         self.assertEqual(self.second.bridge.call.await_count,3)
         self.first.bridge.call.assert_not_awaited()
+
+    def test_zalo_open_uses_local_history_while_bridge_unavailable(self):
+        chat_id = self.second.map_chat('fixture-contact', 'Fixture')
+        self.second.store_message(chat_id, {'id': '101', 'out': False, 'text': 'Tin đã đồng bộ',
+                                             'is_text': True})
+        self.second.connected = True
+        self.second.bridge.call = AsyncMock(side_effect=TimeoutError)
+        response = self.client.get(f'/zalo-2/api/chat/{chat_id}')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['messages'][0]['text'], 'Tin đã đồng bộ')
+        self.second.bridge.call.assert_not_awaited()

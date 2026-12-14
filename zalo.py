@@ -75,7 +75,6 @@ class ZaloClient:
         pass
 
     async def get_messages(self, chat_id, limit=CONTEXT_LIMIT):
-        await self.engine.sync()
         with closing(sqlite3.connect(self.engine.send_db)) as db:
             rows = db.execute('SELECT id, outgoing, text, is_text, timestamp_ms, media FROM zalo_messages '
                               'WHERE chat_id=? AND deleted=0 ORDER BY COALESCE(timestamp_ms,0) DESC,id DESC LIMIT ?',
@@ -121,8 +120,20 @@ class ZaloEngine(Engine):
                        'UNIQUE(chat_id,external_id))')
             if 'media' not in {row[1] for row in db.execute('PRAGMA table_info(zalo_messages)')}:
                 db.execute("ALTER TABLE zalo_messages ADD COLUMN media TEXT NOT NULL DEFAULT ''")
-            self.chats = dict(db.execute('SELECT id,name FROM zalo_chats'))
+            db.execute('CREATE INDEX IF NOT EXISTS zalo_messages_recent ON zalo_messages '
+                       '(chat_id, COALESCE(timestamp_ms,0) DESC, id DESC) WHERE deleted=0')
+            chats = db.execute('SELECT external_id,id,name FROM zalo_chats').fetchall()
+            self.chats = {chat_id: name for _, chat_id, name in chats}
+            self.chat_ids_by_external = {external_id: chat_id for external_id, chat_id, _ in chats}
             self.chat_activity = {cid: stamp/1000 for cid,stamp in db.execute('SELECT chat_id,MAX(timestamp_ms) FROM zalo_messages GROUP BY chat_id') if stamp}
+
+    async def refresh_for_view(self, chat_id):
+        # The sync worker keeps the local inbox current without blocking a chat open.
+        return await super().refresh(chat_id)
+
+    async def refresh(self, chat_id):
+        await self.sync()
+        return await self.refresh_for_view(chat_id)
 
     async def style_history(self, chat_id):
         with closing(sqlite3.connect(self.send_db)) as db:
@@ -146,12 +157,16 @@ class ZaloEngine(Engine):
             name = ''
         if not isinstance(external_id, str) or not external_id or len(external_id) > 128:
             raise ValueError('Invalid Zalo chat ID')
+        chat_id = self.chat_ids_by_external.get(external_id)
+        if chat_id is not None and (not name or name == self.chats.get(chat_id)):
+            return chat_id
         with closing(sqlite3.connect(self.send_db)) as db, db:
             db.execute('INSERT OR IGNORE INTO zalo_chats(external_id,name) VALUES (?,?)', (external_id, name or 'Người dùng Zalo'))
             if name:
                 db.execute('UPDATE zalo_chats SET name=? WHERE external_id=?', (str(name)[:150], external_id))
             row = db.execute('SELECT id,name FROM zalo_chats WHERE external_id=?', (external_id,)).fetchone()
         self.chats[row[0]] = row[1]
+        self.chat_ids_by_external[external_id] = row[0]
         return row[0]
 
     def store_message(self, chat_id, message):
@@ -296,7 +311,7 @@ class ZaloEngine(Engine):
                 if self.connected:
                     for chat_id in list(self.config.watched):
                         if chat_id in self.chats:
-                            changed = await self.refresh(chat_id)
+                            changed = await self.refresh_for_view(chat_id)
                             if changed or self.followup_due(chat_id) or time.monotonic() >= self.retry_chats.get(chat_id,float('inf')) or self.needs_suggestion(chat_id):
                                 self.schedule(chat_id)
             except asyncio.CancelledError:

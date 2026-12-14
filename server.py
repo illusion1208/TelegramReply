@@ -470,6 +470,11 @@ class Engine:
             for chat_id in config.watched:
                 self.schedule(chat_id)
 
+    async def refresh_for_view(self, chat_id):
+        # Watched conversations already receive snapshots from the worker.
+        if chat_id not in self.config.watched or not self.chat_state(chat_id)['messages']:
+            await self.refresh(chat_id)
+
     async def refresh(self, chat_id):
         if chat_id in self.hidden_chats:
             return None
@@ -1151,9 +1156,7 @@ def create_app(engine, token=None, start_engine=True, threads_engine=None, threa
     async def chat(chat_id: int):
         check_chat(chat_id)
         try:
-            # Watched conversations are refreshed by the worker; other chats are read on demand.
-            if chat_id not in engine.states or chat_id not in engine.config.watched or not engine.chat_state(chat_id)['messages']:
-                await engine.refresh(chat_id)
+            await engine.refresh_for_view(chat_id)
             snapshot = engine.chat_state(chat_id)
             notification = engine.notification(chat_id)
             notification['unread_through'] = min(notification['unread_through'], max((m['id'] for m in snapshot['messages']), default=0))
