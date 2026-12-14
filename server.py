@@ -25,6 +25,10 @@ from ai import request_contact_memory, request_models, request_replies
 from core import CONTEXT_LIMIT, HUMAN_SOURCES, PUBLIC_REPLY_COUNT, REPLY_COUNT, STYLE_LIMIT, STYLE_MAX_CHARS, STYLE_SCAN_LIMIT, STYLES
 
 
+AUTO_QUIET_SECONDS = 15
+AUTO_CANCEL_SECONDS = 3
+
+
 class ManualRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     model: str = Field(default='gemini-3.8-flash', min_length=1, max_length=150)
@@ -567,6 +571,13 @@ class Engine:
         if chat_id not in self.jobs or self.jobs[chat_id].done():
             self.jobs[chat_id] = asyncio.create_task(self._process(chat_id))
 
+    def pending_auto_message(self, chat_id, incoming_id):
+        if not self.config.enabled or chat_id not in self.config.auto_chats:
+            return False
+        with closing(sqlite3.connect(self.send_db)) as db:
+            seen = db.execute('SELECT message_id FROM auto_seen WHERE chat_id=?', (chat_id,)).fetchone()
+        return seen is not None and incoming_id > seen[0]
+
     async def _process(self, chat_id):
         try:
             while chat_id in self.pending and not self.stopping:
@@ -587,6 +598,19 @@ class Engine:
                     await self.generate_once(chat_id, followup=True)
                 elif state.get('reply_kind') != 'followup' and state['messages'] and not state['messages'][-1]['out'] and state['messages'][-1].get('is_text', True):
                     revision = state['version']
+                    if self.pending_auto_message(chat_id, state['messages'][-1]['id']):
+                        state['status'] = f'Tự chat: đợi {AUTO_QUIET_SECONDS} giây để gom tin nhắn…'
+                        for _ in range(AUTO_QUIET_SECONDS):
+                            await asyncio.sleep(1)
+                            if revision != state['version'] or self.stopping:
+                                break
+                        if self.stopping or not self.config.enabled or chat_id not in self.config.watched:
+                            return
+                        # Catch delayed events even if no notification reached this job.
+                        refreshed = await self.refresh(chat_id)
+                        if refreshed is None or revision != state['version'] or chat_id in self.sending:
+                            self.pending.add(chat_id)
+                            continue
                     if await self.generate_once(chat_id):
                         await self.auto_reply(chat_id)
                     elif revision != state['version']:
@@ -719,14 +743,12 @@ class Engine:
             return
         incoming_id = state['messages'][-1]['id']
         revision, text = state['version'], state['replies'][0]
-        with closing(sqlite3.connect(self.send_db)) as db:
-            seen = db.execute('SELECT message_id FROM auto_seen WHERE chat_id=?', (chat_id,)).fetchone()
-        if seen is None or incoming_id <= seen[0]:
+        if not self.pending_auto_message(chat_id, incoming_id):
             return
         if self.hold_auto_reply(state):
             return
-        state['status'] = 'Tự chat: chờ 15 giây trước khi gửi; tắt Tự chat để dừng'
-        await asyncio.sleep(15)
+        state['status'] = f'Tự chat: chờ {AUTO_CANCEL_SECONDS} giây trước khi gửi; tắt Tự chat để dừng'
+        await asyncio.sleep(AUTO_CANCEL_SECONDS)
         if not self.config.enabled or chat_id not in self.config.auto_chats or revision != state['version']:
             return
         if self.hold_auto_reply(state) or not state['replies'] or text != state['replies'][0]:
