@@ -69,7 +69,7 @@ def request_replies(config, messages, previous=None, followup=False, public_comm
                     for text in effective[2:]]
         if creative[0] == creative[1]:
             raise ValueError('Hai gợi ý sáng tạo bị trùng')
-    if not (followup or public_comment):
+    if not public_comment:
         mood = result.mood or {}
         guess = mood.get('guess', '')
         notes = [guess if guess.casefold().rstrip('.') != 'chưa rõ' else '', mood.get('signals', ''),
@@ -77,6 +77,8 @@ def request_replies(config, messages, previous=None, followup=False, public_comm
         notes.extend((result.read or {}).values())
         notes.extend((result.goal or {}).get(key, '') for key in ('concerns', 'next'))
         notes.append(personal.get('goal', ''))
+        prior_goal = personal.get('goal_progress') or {}
+        notes.extend(prior_goal.get(key, '') for key in ('concerns', 'next'))
         for direction in result.directions:
             notes.extend(direction.values())
         # Compare normalized whole phrases, including short notes, without matching partial words.

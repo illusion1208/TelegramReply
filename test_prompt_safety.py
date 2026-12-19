@@ -36,6 +36,16 @@ class PromptSafetyTests(unittest.TestCase):
         self.assertIn('should_reply', prompt[0]['content'])
         self.assertIn('scores', prompt[0]['content'])
 
+    def test_prior_private_goal_never_echoed_even_on_followup(self):
+        personal = {'goal': 'Mục tiêu riêng', 'goal_progress': {'concerns': 'Lo ngại riêng', 'next': 'Ghi chú bước sau'}}
+        for note in [personal['goal'], *personal['goal_progress'].values()]:
+            for followup in [True, False]:
+                replies = [note, 'B', 'C', 'D']
+                raw = json.dumps(replies) if followup else payload(replies=replies, should_reply=True, scores=[99,40,50,60])
+                with self.subTest(note=note, followup=followup), patch('ai.request_completion', return_value=raw):
+                    with self.assertRaisesRegex(ValueError, 'nhận xét riêng'):
+                        request_replies(('http://localhost', 'x', '', True, 'natural'), [], followup=followup, personalization=personal)
+
     def test_short_private_notes_rejected(self):
         for field, value in [('read', {'wants': 'cần tiền'}),
                              ('goal', {'stage': 'mới', 'concerns': '', 'next': 'gọi lại'}),
