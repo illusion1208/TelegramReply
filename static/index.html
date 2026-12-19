@@ -229,6 +229,26 @@
     .contact-actions button,.quick-actions button {min-height:36px;}
     .learned-example {margin:8px 0;padding:8px;background:var(--bg-card);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;}
     .intent-label {display:block;margin:0 0 12px;font-size:13px;color:var(--text-muted);}
+    .reply-note {margin:0 0 8px;color:var(--text-muted);font-size:13px;line-height:1.4;overflow-wrap:anywhere;}
+    .reply-note b {color:var(--text-main);font-weight:650;}
+    #reply-goal {color:#7a4b00;}
+    .reply-directions {display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px;}
+    .reply-directions button {min-height:34px;padding:5px 12px;border:1px solid var(--border-subtle);border-radius:18px;background:white;color:var(--teal-primary);font-size:12px;}
+    .reply-directions button[aria-pressed=true] {background:var(--teal-dim);border-color:#b6d1ff;}
+    .private-analysis {margin:4px 0 8px;border:1px solid var(--border-subtle);border-radius:10px;background:#f8faff;font-size:12px;min-width:0;}
+    .private-analysis summary {cursor:pointer;padding:8px 10px;color:var(--teal-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+    .private-analysis[open] summary {border-bottom:1px solid var(--border-subtle);}
+    .analysis-body {padding:8px 10px;}
+    .reply-score {color:var(--teal-primary);font-size:12px;font-weight:600;white-space:nowrap;}
+    .goal-progress {font-size:12px;color:var(--text-muted);overflow-wrap:anywhere;}
+    .stats-card {margin-top:24px;max-width:760px;padding:16px;border:1px solid var(--border-subtle);border-radius:14px;background:white;}
+    .stats-card h2 {font-size:17px;margin-bottom:4px;}
+    .stats-card > p {color:var(--text-muted);font-size:13px;margin-bottom:12px;}
+    .stats-platform {padding:10px 0;border-top:1px solid var(--border-subtle);}
+    .stats-platform h3 {font-size:14px;margin-bottom:6px;}
+    .stats-platform dl {display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:6px 12px;font-size:13px;}
+    .stats-platform dt {color:var(--text-muted);overflow-wrap:anywhere;}
+    .stats-platform dd {font-weight:650;text-align:right;overflow-wrap:anywhere;}
     @media(max-width:600px){.contact-fields{grid-template-columns:1fr}.contact-wide{grid-column:auto}.personal-tools{padding:8px 12px}.quick-actions button{min-height:42px}}
 
       .settings-page-container {flex:1;min-width:0;overflow:auto;padding:24px;}
@@ -264,6 +284,9 @@
       #draft-status {order:-3;}
       #reply-best {margin:4px 0;color:var(--teal-primary);font-size:12px;font-weight:700;overflow-wrap:anywhere;}
       #reply-mood {margin:4px 0;color:var(--text-muted);font-size:12px;line-height:1.35;overflow-wrap:anywhere;}
+      .reply-note {margin:4px 0;font-size:12px;line-height:1.35;}
+      .reply-directions {margin:4px 0 6px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;}
+      .reply-directions button {flex-shrink:0;min-height:36px;}
       .reply-card {flex-direction:column;align-items:stretch;border:0;border-bottom:1px solid var(--border-subtle);border-radius:0;padding:0;gap:0;}
       .reply-card>.reply-textarea,.reply-card-header,.reply-card>.quick-actions,.suggestions-header,.intent-label {display:none;}
       .pick-tools .reply-card-header,.pick-tools .quick-actions,.pick-tools .suggestions-header {display:flex;}
@@ -489,6 +512,10 @@
                 <input type="checkbox" name="style-option" id="style-flirty" value="flirty">
                 <label for="style-flirty" class="style-card-label"><div class="style-name"><span>Thả thính nhẹ</span><span>😉</span></div><div class="style-desc">Tinh nghịch, duyên dáng</div></label>
               </div>
+              <div class="style-card-option">
+                <input type="checkbox" name="style-option" id="style-persuasive" value="persuasive">
+                <label for="style-persuasive" class="style-card-label"><div class="style-name"><span>Thuyết phục</span><span>🎯</span></div><div class="style-desc">Lý do thật, đáp đúng lo ngại</div></label>
+              </div>
             </div>
           </div>
 
@@ -497,9 +524,13 @@
             <input type="checkbox" id="ai-enabled-checkbox" checked>
             <span class="checkbox-label">Tự tạo gợi ý nền cho chat được theo dõi (24/7)</span>
           </label>
+          <label class="checkbox-wrap">
+            <input type="checkbox" id="ai-vision-checkbox">
+            <span class="checkbox-label">Cho AI xem ảnh và sticker người kia vừa gửi (ảnh được gửi qua proxy AI; model cần đọc được ảnh; Tự chat chỉ trả lời tin chữ)</span>
+          </label>
 
           <div class="disclosure-box">
-            <strong>Tự chat:</strong> Chỉ chat được đánh dấu “Tự chat” mới tự gửi gợi ý đầu tiên khi có tin nhắn mới đến; backend áp dụng độ trễ và giới hạn. Chat chỉ được theo dõi thì chỉ nhận gợi ý.
+            <strong>Tự chat:</strong> Chỉ chat được đánh dấu “Tự chat” mới tự gửi phương án có điểm cao nhất từ 75 trở lên, sau 15 giây yên lặng và thêm 3 giây chờ. Tự chat dừng khi hội thoại kết thúc hoặc nội dung nhạy cảm. Chat chỉ được theo dõi thì chỉ nhận gợi ý.
           </div>
           <div class="disclosure-box" style="margin-top:4px;">
             Chat theo dõi im lặng 24 giờ cũng được gợi ý gợi chuyện để anh duyệt gửi.
@@ -552,6 +583,8 @@
                 <label class="contact-wide">Quan hệ<input id="contact-relationship" maxlength="200" placeholder="Bạn thân, đồng nghiệp..."></label>
                 <label class="contact-wide">Thông tin cần nhớ<textarea id="contact-facts" rows="2" maxlength="1500" placeholder="Chỉ ghi thông tin đã biết"></textarea></label>
                 <label class="contact-wide">Chuyện đang dang dở<textarea id="contact-open_topics" rows="2" maxlength="1500" placeholder="Ví dụ: đang chuẩn bị phỏng vấn; hỏi thăm khi phù hợp"></textarea></label>
+                <label class="contact-wide">Mục tiêu với người này (để trống nếu không cần)<input id="contact-goal" maxlength="300" placeholder="Ví dụ: rủ đi cafe thứ 7 này"></label>
+                <p id="contact-goal-progress" class="contact-wide goal-progress hidden"></p>
               </div>
               <label><input type="checkbox" id="contact-learn_edits"> Học cách nói từ gợi ý anh sửa rồi gửi thành công</label>
               <div class="contact-actions"><button type="button" id="contact-propose" class="btn-secondary">AI đề xuất ghi chú</button><button type="button" id="contact-save" class="btn-secondary">Lưu bộ nhớ</button><button type="button" id="contact-reset" class="btn-secondary">Đặt lại bộ nhớ &amp; lịch sử sửa</button></div>
@@ -578,7 +611,11 @@
                 <input id="reply-intent" maxlength="500" placeholder="Ví dụ: từ chối nhẹ nhưng vẫn muốn nói chuyện tiếp">
               </label>
               <p id="draft-status" role="status" aria-live="polite" class="hidden" style="font-size:13px;color:var(--text-muted);padding:8px 0"></p>
+              <details id="private-analysis" class="private-analysis hidden"><summary>Phân tích riêng của AI</summary><div class="analysis-body">
               <p id="reply-mood" class="hidden"></p>
+              <p id="reply-read" class="reply-note hidden"></p>
+              <p id="reply-goal" class="reply-note hidden"></p>
+              <div id="reply-directions" class="reply-directions hidden" role="group" aria-label="Chọn hướng trả lời"></div></div></details>
               <p id="reply-best" class="hidden"></p>
               <div class="suggestions-grid">
                 <!-- Suggestion 1 -->
@@ -642,6 +679,11 @@
         <h1 id="settings-title">Cài đặt</h1>
         <p id="settings-account-note">Cài đặt AI áp dụng riêng cho tài khoản đang chọn.</p>
         <div id="settings-form-home"></div>
+        <section id="reply-stats" class="stats-card" aria-labelledby="reply-stats-title">
+          <h2 id="reply-stats-title">Hiệu quả gợi ý · 30 ngày</h2>
+          <p>Đếm các tin gửi từ app. Mỗi lượt chỉ tính tin cuối đã được đáp lại hoặc đã qua 24 giờ.</p>
+          <div id="reply-stats-body" role="status">Đang tải…</div>
+        </section>
       </section>
     </div>
   </div>
@@ -793,6 +835,7 @@
         style: 'natural',
         styles: ['natural'],
         enabled: true,
+        vision: false,
         watched: [],
         auto_chats: []
       };
@@ -830,6 +873,7 @@
       var modelErrorElem = document.getElementById('model-error');
 
       var aiEnabledCheckbox = document.getElementById('ai-enabled-checkbox');
+      var visionCheckbox = document.getElementById('ai-vision-checkbox');
       document.getElementById('threads-connect-api').addEventListener('click', function () {
         var button = this;
         var field = document.getElementById('threads-access-token');
@@ -903,6 +947,7 @@
       var lastReplySlots = 0;
       var replyRecommendation = null;
       var rankedReplies = [];
+      var replyScores = [], invalidScores = [], scoreSnapshot = null;
       var mobileComposer = document.getElementById('phone-draft');
       var mobileSend = document.getElementById('phone-send');
       var mobilePicks = document.getElementById('phone-picks');
@@ -938,6 +983,7 @@
       function syncMobileComposer() {
         var count=0, selected=mobileSourceIndex();
         renderBest(selected);
+        renderScores(selected);
         mobileRows.forEach(function(button,i){
           var text=replyTextareas[i].value;
           button.hidden=!text.trim();button.disabled=sendPending || !text.trim();
@@ -961,7 +1007,7 @@
       mobileTools.addEventListener('click',function(){mobileTools.setAttribute('aria-expanded',String(activeChatView.classList.toggle('pick-tools')));});
       document.getElementById('phone-chat-info').addEventListener('click',function(){this.setAttribute('aria-expanded',String(activeChatView.classList.toggle('chat-info-open')));});
       document.getElementById('phone-generate').addEventListener('click',generateReplies);
-      mobileComposer.addEventListener('input',function(){if(!mobileComposer.value) mobileSource=null;sizeMobileDraft();syncMobileComposer();});
+      mobileComposer.addEventListener('input',function(){if (mobileSource && mobileComposer.value !== mobileSource.text) invalidScores[mobileSource.index] = true; if(!mobileComposer.value) mobileSource=null;sizeMobileDraft();syncMobileComposer();});
       mobileSend.addEventListener('click',function(){sendReply(mobileSourceIndex(),mobileComposer);});
       if(window.visualViewport) {
         var sizePhone=function(){if(window.visualViewport.scale===1) document.documentElement.style.setProperty('--phone-height',Math.round(window.visualViewport.height)+'px');};
@@ -1214,6 +1260,7 @@
           if (!currentConfig.styles.length) currentConfig.styles = ['natural'];
           selectedStyleOrder = currentConfig.styles.slice();
           currentConfig.enabled = data.config.enabled !== false;
+          currentConfig.vision = data.config.vision === true;
           currentConfig.watched = Array.isArray(data.config.watched) ? data.config.watched : [];
           currentConfig.auto_chats = Array.isArray(data.config.auto_chats) ? data.config.auto_chats : [];
 
@@ -1230,6 +1277,7 @@
 
           // Populate AI checkbox
           aiEnabledCheckbox.checked = currentConfig.enabled;
+          visionCheckbox.checked = currentConfig.vision;
 
           // Select model if options exist
           if (currentConfig.model && modelSelect.options.length > 0) {
@@ -1349,6 +1397,7 @@
           style: selectedStyle,
           styles: selectedStyles,
           enabled: enabledAI,
+          vision: visionCheckbox.checked,
           global_ai: !!isSettingsPage,
           watched: watchedList,
           auto_chats: autoChats
@@ -1364,6 +1413,7 @@
             currentConfig.style = (savedConfig && savedConfig.style !== undefined) ? savedConfig.style : payload.style;
             currentConfig.styles = (savedConfig && Array.isArray(savedConfig.styles)) ? savedConfig.styles : payload.styles;
             currentConfig.enabled = (savedConfig && savedConfig.enabled !== undefined) ? savedConfig.enabled : payload.enabled;
+            currentConfig.vision = (savedConfig && savedConfig.vision !== undefined) ? savedConfig.vision : payload.vision;
             currentConfig.watched = (savedConfig && Array.isArray(savedConfig.watched)) ? savedConfig.watched : payload.watched;
             currentConfig.auto_chats = (savedConfig && Array.isArray(savedConfig.auto_chats)) ? savedConfig.auto_chats : payload.auto_chats;
             if (!settingsSaveQueued) {
@@ -1557,7 +1607,46 @@
           .then(function () { button.disabled = false; });
       });
 
-      var contactKeys = ['self_pronoun', 'other_pronoun', 'relationship', 'facts', 'open_topics'];
+      function renderStats(data) {
+        var body = document.getElementById('reply-stats-body');
+        var platforms = (data && data.platforms) || [];
+        body.replaceChildren();
+        if (!platforms.length) { body.textContent = 'Chưa có dữ liệu.'; return; }
+        function percent(value, sample) { return value == null ? 'Chưa đủ dữ liệu' : value + '%' + (sample ? ' (' + sample + ' tin)' : ''); }
+        platforms.forEach(function (row) {
+          var block = document.createElement('div'); block.className = 'stats-platform';
+          var title = document.createElement('h3'); title.textContent = row.platform + ' · ' + row.total + ' tin gửi từ app';
+          var picks = row.sources.suggestion + row.sources.edited;
+          var slots = Object.keys(row.slots).map(function (slot) { return replyLabels[Number(slot) - 1] + ' ' + row.slots[slot]; }).join(' · ');
+          var items = [
+            ['Gửi nguyên gợi ý', row.sources.suggestion],
+            ['Sửa rồi gửi', row.sources.edited],
+            ['Tự gõ', row.sources.typed],
+            ['Tự chat gửi', row.sources.auto],
+            ['Gợi ý dùng được ngay, không phải sửa', picks ? Math.round(100 * row.sources.suggestion / picks) + '%' : 'Chưa đủ dữ liệu'],
+            ['Ô được chọn', slots],
+            ['“Hợp nhất lúc này” trùng ô anh chọn', percent(row.best_hit_rate, row.best_total)],
+            ['Người kia đáp lại · tin cuối lượt từ gợi ý', percent(row.answered_rate_ai, row.answered_sample_ai)],
+            ['Người kia đáp lại · tin cuối lượt anh tự gõ', percent(row.answered_rate_typed, row.answered_sample_typed)],
+            ['Thời gian chờ trả lời (trung vị)', row.median_answer_minutes == null ? 'Chưa đủ dữ liệu' : row.median_answer_minutes + ' phút']
+          ];
+          var list = document.createElement('dl');
+          items.forEach(function (item) {
+            var term = document.createElement('dt'); term.textContent = item[0];
+            var value = document.createElement('dd'); value.textContent = String(item[1]);
+            list.append(term, value);
+          });
+          block.append(title, list);
+          body.appendChild(block);
+        });
+      }
+      if (isSettingsPage) {
+        apiFetch('/api/stats', {}, true).then(renderStats).catch(function (err) {
+          document.getElementById('reply-stats-body').textContent = 'Chưa tải được thống kê: ' + err.message;
+        });
+      }
+
+      var contactKeys = ['self_pronoun', 'other_pronoun', 'relationship', 'facts', 'open_topics', 'goal'];
       var contactLoaded = false;
       var contactDirty = false;
       var contactEpoch = 0;
@@ -1568,6 +1657,7 @@
         contactDirty = false;
         contactKeys.forEach(function (key) { document.getElementById('contact-' + key).value = data.profile[key] || ''; });
         document.getElementById('contact-learn_edits').checked = data.profile.learn_edits;
+        renderGoalProgress(data.profile.goal ? data.goal_progress : null);
         var list = document.getElementById('contact-examples'); list.textContent = '';
         (data.examples || []).forEach(function (example) {
           var row = document.createElement('div'); row.className = 'learned-example';
@@ -1714,11 +1804,24 @@
           chatWarningBanner.classList.add('hidden');
         }
         btnGenerateReplies.disabled = !telegramConnected || activeChatId === null || aiPending || sendPending || !(modelSelect.value || currentConfig.model);
+        document.querySelectorAll('#reply-directions button').forEach(function (button) { button.disabled = btnGenerateReplies.disabled; });
         btnRewriteReplies.disabled = !telegramConnected || activeChatId === null || aiPending || sendPending || lastChatVersion == null || !(modelSelect.value || currentConfig.model);
         sendButtons.forEach(function (button, index) { button.disabled = !sendSupported || !telegramConnected || activeChatId === null || latestContextVersion == null || sendPending || !replyTextareas[index].value.trim(); });
         syncMobileComposer();
       }
 
+      function renderScores(selected) {
+        replyTextareas.forEach(function (field, i) {
+          var value = replyScores[i];
+          var valid = !invalidScores[i] && lastChatVersion === latestContextVersion && field.value === rankedReplies[i] &&
+            Number.isInteger(value) && value >= 0 && value <= 100 && !(selected === i && mobileComposer.value !== rankedReplies[i]);
+          var text = valid ? value + '%' : '';
+          var badge = field.parentElement.querySelector('.reply-score');
+          if (!badge) { badge = document.createElement('span'); badge.className = 'reply-score'; field.parentElement.querySelector('.reply-card-header').prepend(badge); }
+          badge.textContent = text;
+          mobileRows[i].querySelector('small').textContent = replyLabels[i] + (text ? ' · ' + text : '');
+        });
+      }
       function renderMood(mood) {
         var note = document.getElementById('reply-mood');
         var text = mood ? 'Nhận xét riêng: ' + mood.guess + ' · Độ tin cậy ' + mood.confidence : '';
@@ -1739,10 +1842,73 @@
         note.classList.toggle('hidden', !text);
       }
 
+      var goalStages = {'mới':'Mới bắt đầu','đang tiến':'Đang tiến','lưỡng lự':'Họ đang lưỡng lự','đã đồng ý':'Họ đã đồng ý','nên dừng':'Nên dừng lại'};
+      function setNote(id, parts) {
+        var note = document.getElementById(id);
+        var signature = JSON.stringify(parts);
+        if (note.dataset.signature !== signature) {
+          note.dataset.signature = signature;
+          note.replaceChildren();
+          parts.forEach(function (part, i) {
+            if (i) note.append(' · ');
+            var label = document.createElement('b'); label.textContent = part[0] + ': ';
+            note.append(label, part[1]);
+          });
+        }
+        note.classList.toggle('hidden', !parts.length);
+      }
+      function renderInsights(data) {
+        var read = data && data.read, goal = data && data.goal;
+        setNote('reply-read', read ? [['Họ muốn', read.wants], ['Chưa trả lời', read.unanswered], ['Ẩn ý', read.subtext]].filter(function (p) { return p[1]; }) : []);
+        setNote('reply-goal', goal ? [['Mục tiêu', goalStages[goal.stage] || goal.stage], ['Lo ngại', goal.concerns], ['Bước tiếp', goal.next]].filter(function (p) { return p[1]; }) : []);
+        renderDirections(data && Array.isArray(data.directions) ? data.directions : []);
+        var details = document.getElementById('private-analysis');
+        var parts = [data && data.mood && data.mood.guess, goal && goalStages[goal.stage],
+                     data && data.should_reply === false ? 'Có thể dừng tại đây' : read && read.wants].filter(Boolean);
+        if (!data) details.open = false;
+        if (!parts.length && (read || goal)) parts.push('Xem nhận định');
+        var hasDirections = data && Array.isArray(data.directions) && data.directions.length;
+        details.classList.toggle('hidden', !parts.length && !hasDirections);
+        details.querySelector('summary').textContent = 'AI nhận xét' + (parts.length ? ' · ' + parts.join(' · ') : hasDirections ? ' · Chọn hướng trả lời' : '');
+      }
+      function renderDirections(directions) {
+        var box = document.getElementById('reply-directions');
+        var current = document.getElementById('reply-intent').value.trim();
+        var signature = JSON.stringify([directions, current]);
+        if (box.dataset.signature !== signature) {
+          box.dataset.signature = signature;
+          box.replaceChildren();
+          directions.forEach(function (direction) {
+            var button = document.createElement('button');
+            button.type = 'button'; button.textContent = direction.label; button.title = direction.intent;
+            button.dataset.intent = direction.intent;
+            button.setAttribute('aria-pressed', String(current === direction.intent));
+            button.addEventListener('click', function () { chooseDirection(direction.intent); });
+            box.appendChild(button);
+          });
+        }
+        box.classList.toggle('hidden', !directions.length);
+      }
+      function chooseDirection(intent) {
+        if (btnGenerateReplies.disabled) return;
+        document.getElementById('reply-intent').value = intent;
+        generateReplies();
+      }
+      function renderGoalProgress(progress) {
+        var line = document.getElementById('contact-goal-progress');
+        var text = progress ? 'Lần trước: ' + (goalStages[progress.stage] || progress.stage) +
+          (progress.concerns ? ' · Lo ngại: ' + progress.concerns : '') + (progress.next ? ' · Bước tiếp: ' + progress.next : '') : '';
+        line.textContent = text;
+        line.classList.toggle('hidden', !text);
+      }
+
       function clearChatReader() {
         renderMood(null);
+        renderInsights(null);
+        renderGoalProgress(null);
         replyRecommendation = null;
         rankedReplies = [];
+        replyScores = []; invalidScores = []; scoreSnapshot = null;
         lastReplySlots = 0;
         document.getElementById('reply-card-4').classList.add('hidden');
         renderBest(null);
@@ -1797,7 +1963,11 @@
             var replies = Array.isArray(chatData.replies) ? chatData.replies : [];
             var newSignature = replies.join('###__###');
             renderMood(chatData.mood);
+            renderInsights(chatData);
             replyRecommendation = chatData.best || null;
+            var nextScoreSnapshot = JSON.stringify([chatData.version, replies]);
+            if (scoreSnapshot !== nextScoreSnapshot) { invalidScores = []; scoreSnapshot = nextScoreSnapshot; }
+            replyScores = Array.isArray(chatData.scores) ? chatData.scores : [];
             rankedReplies = replies;
             lastReplySlots = replies.length;
 
@@ -1832,6 +2002,7 @@
               return;
             }
             renderMood(null);
+            renderInsights(null);
             replyRecommendation = null;
             renderBest(null);
             activeChatStatusBadge.textContent = 'Lỗi tải dữ liệu';
@@ -2144,7 +2315,7 @@
         button.addEventListener('click', function () { sendReply(index); });
       });
       rewriteButtons.forEach(function (button, index) { button.addEventListener('click', function () { rewriteSingleReply(index); }); });
-      replyTextareas.forEach(function (textarea) { textarea.addEventListener('input', updateChatWarningState); });
+      replyTextareas.forEach(function (textarea, index) { textarea.addEventListener('input', function () { invalidScores[index] = true; updateChatWarningState(); }); });
 
       // -------------------------------------------------------------
       // App Bootstrap

@@ -1,10 +1,21 @@
 import json
 import re
 import urllib.request
-from core import PUBLIC_REPLY_COUNT, REPLY_COUNT, build_memory_prompt, build_prompt, parse_memory, parse_replies, valid_endpoint
+from urllib.error import HTTPError
+from core import MAX_IMAGES, PUBLIC_REPLY_COUNT, REPLY_COUNT, build_memory_prompt, build_prompt, parse_memory, parse_replies, valid_endpoint
 
 MAX_REQUEST_BYTES = 256 * 1024
 MAX_RESPONSE_BYTES = 128 * 1024
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+REPLY_MAX_TOKENS = 3000
+
+
+class ImagesRejected(ValueError):
+    """The endpoint refused a request because of its attached images."""
+
+
+def comparable(text):
+    return ' '.join(re.sub(r'[\W_]+', ' ', text.casefold()).split())
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -33,9 +44,21 @@ def request_replies(config, messages, previous=None, followup=False, public_comm
     base, model, key, enabled, style = config
     if not enabled:
         raise ValueError('Cần bật AI')
-    prompt = build_prompt(messages, style, previous, followup=followup, public_comment=public_comment, personalization=personalization)
+    personal = personalization or {}
+    images = [image for image in personal.get('images') or []
+              if isinstance(image.get('data'), bytes) and 0 < len(image['data']) <= MAX_IMAGE_BYTES][:MAX_IMAGES]
+    personal = {**personal, 'images': images}
+    prompt = build_prompt(messages, style, previous, followup=followup, public_comment=public_comment, personalization=personal)
     count = PUBLIC_REPLY_COUNT if public_comment else REPLY_COUNT
-    result = parse_replies(request_completion(base, model, key, prompt, temperature=0.7), count)
+    allowance = sum(len(image['data']) * 4 // 3 + 64 for image in images)
+    try:
+        raw = request_completion(base, model, key, prompt, temperature=0.7, max_tokens=REPLY_MAX_TOKENS,
+                                 limit=MAX_REQUEST_BYTES + allowance)
+    except HTTPError as exc:
+        if images and exc.code in (400, 413, 415, 422):
+            raise ImagesRejected('Model chưa nhận ảnh') from None
+        raise
+    result = parse_replies(raw, count)
     effective = result.replies
     index = (personalization or {}).get('reply_index')
     if index is not None and previous:
@@ -48,15 +71,20 @@ def request_replies(config, messages, previous=None, followup=False, public_comm
             raise ValueError('Hai gợi ý sáng tạo bị trùng')
     if not (followup or public_comment):
         mood = result.mood or {}
-        guess = mood.get('guess', '').casefold()
-        signals = mood.get('signals', '').casefold()
-        reason = (result.best or {}).get('reason', '').casefold()
+        guess = mood.get('guess', '')
+        notes = [guess if guess.casefold().rstrip('.') != 'chưa rõ' else '', mood.get('signals', ''),
+                 (result.best or {}).get('reason', '')]
+        notes.extend((result.read or {}).values())
+        notes.extend((result.goal or {}).get(key, '') for key in ('concerns', 'next'))
+        notes.append(personal.get('goal', ''))
+        for direction in result.directions:
+            notes.extend(direction.values())
+        # Compare normalized whole phrases, including short notes, without matching partial words.
+        phrases = {comparable(note) for note in notes if isinstance(note, str)} - {''}
         for reply in result.replies:
-            body = ' '.join(reply.casefold().split())
-            copied_guess = guess not in ('', 'chưa rõ') and (body == guess or (len(guess.split()) >= 3 and guess in body))
-            note_label = re.search(r'\b(nhận xét riêng|nhận xét tâm trạng|độ tin cậy|mood|hợp nhất lúc này)\s*:', body)
-            if (note_label or copied_guess or (len(signals) >= 18 and signals in body)
-                    or (reason and (reason == body or (len(reason) >= 18 and reason in body)))):
+            body = comparable(reply)
+            note_label = re.search(r'\b(nhận xét riêng|nhận xét tâm trạng|độ tin cậy|mood|hợp nhất lúc này|đọc ý|ẩn ý)\s*:', reply.casefold())
+            if note_label or any(re.search(r'(?<!\w)' + re.escape(note) + r'(?!\w)', body) for note in phrases):
                 raise ValueError('AI đã trộn nhận xét riêng vào bản nháp')
     return result
 
@@ -65,12 +93,12 @@ def request_contact_memory(base, model, key, messages, profile):
     return parse_memory(request_completion(base, model, key, build_memory_prompt(messages, profile), temperature=0.2))
 
 
-def request_completion(base, model, key, messages, temperature):
+def request_completion(base, model, key, messages, temperature, max_tokens=2000, limit=MAX_REQUEST_BYTES):
     if not valid_endpoint(base) or not model.strip():
         raise ValueError('Cần endpoint/model hợp lệ')
-    body = json.dumps({'model': model, 'messages': messages, 'temperature': temperature, 'max_tokens': 2000},
+    body = json.dumps({'model': model, 'messages': messages, 'temperature': temperature, 'max_tokens': max_tokens},
                       ensure_ascii=False).encode('utf-8')
-    if len(body) > MAX_REQUEST_BYTES:
+    if len(body) > limit:
         raise ValueError('Ngữ cảnh AI quá lớn')
     req = urllib.request.Request(base.rstrip('/') + '/chat/completions', data=body,
         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})

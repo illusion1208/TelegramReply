@@ -3,6 +3,7 @@ from collections import deque
 from contextlib import asynccontextmanager, closing
 import json
 import os
+import re
 from pathlib import Path
 import hashlib
 import hmac
@@ -11,7 +12,6 @@ import secrets
 import time
 from uuid import NAMESPACE_URL, uuid5
 from urllib.parse import urlsplit
-from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
@@ -21,12 +21,16 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from telethon import TelegramClient, events
 from telethon.errors import FloodWaitError
 
-from ai import request_contact_memory, request_models, request_replies
-from core import CONTEXT_LIMIT, HUMAN_SOURCES, PUBLIC_REPLY_COUNT, REPLY_COUNT, STYLE_LIMIT, STYLE_MAX_CHARS, STYLE_SCAN_LIMIT, STYLES
+from ai import MAX_IMAGE_BYTES, ImagesRejected, request_contact_memory, request_models, request_replies
+from core import (CONTEXT_LIMIT, EDIT_EXAMPLE_LIMIT, HOLD_GOAL_STAGES, HUMAN_SOURCES, IMAGE_KINDS,
+                  MAX_IMAGES, PUBLIC_REPLY_COUNT, REPLY_COUNT, STYLE_LIMIT, STYLE_MAX_CHARS, STYLE_SCAN_LIMIT, STYLES, local_now)
 
 
 AUTO_QUIET_SECONDS = 15
 AUTO_CANCEL_SECONDS = 3
+STATS_DAYS = 30
+OWN_VOICE_ENOUGH = 15
+AUTO_MIN_SCORE = 75
 
 
 class ManualRequest(BaseModel):
@@ -51,6 +55,7 @@ class ManualRequest(BaseModel):
 class Settings(ManualRequest):
     global_ai: bool = False
     enabled: bool = True
+    vision: bool = False
     watched: list[int] = Field(default_factory=list, max_length=30)
     auto_chats: list[int] = Field(default_factory=list, max_length=30)
 
@@ -106,6 +111,7 @@ class ContactProfile(BaseModel):
     relationship: str = Field(default='', max_length=200)
     facts: str = Field(default='', max_length=1500)
     open_topics: str = Field(default='', max_length=1500)
+    goal: str = Field(default='', max_length=300)
     learn_edits: bool = True
 
 
@@ -180,7 +186,14 @@ class Engine:
             db.execute('CREATE TABLE IF NOT EXISTS chat_reads (chat_id INTEGER PRIMARY KEY, through_id INTEGER NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS contact_profiles (chat_id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS learned_edits (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, original TEXT NOT NULL, edited TEXT NOT NULL, created REAL NOT NULL)')
+            # Which draft was sent and whether the other side answered; feeds habits and statistics.
+            db.execute('CREATE TABLE IF NOT EXISTS send_choices (request_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, '
+                       'slot INTEGER, best_slot INTEGER, source TEXT NOT NULL, kind TEXT NOT NULL, created REAL NOT NULL, answered_at REAL)')
+            db.execute('CREATE INDEX IF NOT EXISTS send_choices_chat ON send_choices(chat_id, created)')
+            db.execute('CREATE TABLE IF NOT EXISTS goal_progress (chat_id INTEGER PRIMARY KEY, goal_hash TEXT NOT NULL, data TEXT NOT NULL, updated REAL NOT NULL)')
         os.chmod(self.send_db, 0o600)
+        self.voice_traits = {}
+        self.no_vision_models = set()
 
     def chat_state(self, chat_id):
         return self.states.setdefault(chat_id, {'id': chat_id, 'version': self.version_base, 'messages': [],
@@ -193,6 +206,11 @@ class Engine:
         state['source_replies'] = []
         state['mood'] = None
         state['best'] = None
+        state['scores'] = None
+        state['should_reply'] = None
+        state['read'] = None
+        state['directions'] = []
+        state['goal'] = None
         state.pop('auto_hold_reason', None)
         state['reply_kind'] = 'reply'
         state['status'] = 'Ngữ cảnh thay đổi; đang cập nhật'
@@ -234,8 +252,92 @@ class Engine:
         with closing(sqlite3.connect(self.send_db)) as db:
             row = db.execute('SELECT data FROM contact_profiles WHERE chat_id=?', (chat_id,)).fetchone()
             examples = db.execute('SELECT id,original,edited FROM learned_edits WHERE chat_id=? ORDER BY id DESC LIMIT 12', (chat_id,)).fetchall()
-        return {'profile': json.loads(row[0]) if row else ContactProfile().model_dump(),
-                'examples': [{'id': r[0], 'original': r[1], 'edited': r[2]} for r in examples]}
+        profile = {**ContactProfile().model_dump(), **(json.loads(row[0]) if row else {})}
+        return {'profile': profile,
+                'examples': [{'id': r[0], 'original': r[1], 'edited': r[2]} for r in examples],
+                'goal_progress': self.goal_progress(chat_id, profile['goal'])}
+
+    @staticmethod
+    def goal_hash(goal):
+        return hashlib.sha256(' '.join(goal.casefold().split()).encode()).hexdigest()
+
+    def goal_progress(self, chat_id, goal):
+        if not goal.strip():
+            return None
+        with closing(sqlite3.connect(self.send_db)) as db:
+            row = db.execute('SELECT goal_hash,data FROM goal_progress WHERE chat_id=?', (chat_id,)).fetchone()
+        return json.loads(row[1]) if row and row[0] == self.goal_hash(goal) else None
+
+    def save_goal_progress(self, chat_id, goal, progress):
+        with closing(sqlite3.connect(self.send_db)) as db, db:
+            db.execute('INSERT OR REPLACE INTO goal_progress VALUES (?,?,?,?)',
+                       (chat_id, self.goal_hash(goal), json.dumps(progress, ensure_ascii=False), time.time()))
+
+    def pick_habit(self, chat_id):
+        with closing(sqlite3.connect(self.send_db)) as db:
+            rows = db.execute("SELECT slot,source FROM send_choices WHERE chat_id=? AND kind='reply' AND slot IS NOT NULL "
+                              "AND source IN ('suggestion','edited') ORDER BY created DESC LIMIT 30", (chat_id,)).fetchall()
+        if len(rows) < 3:
+            return None
+        chosen = {str(slot): 0 for slot in range(1, REPLY_COUNT + 1)}
+        for slot, _ in rows:
+            if str(slot) in chosen:
+                chosen[str(slot)] += 1
+        return {'chosen': chosen, 'edited_before_send': sum(source == 'edited' for _, source in rows), 'total': len(rows)}
+
+    def record_choice(self, request_id, chat_id, slot, best_slot, source, kind):
+        with closing(sqlite3.connect(self.send_db)) as db, db:
+            db.execute('INSERT OR IGNORE INTO send_choices(request_id,chat_id,slot,best_slot,source,kind,created) VALUES (?,?,?,?,?,?,?)',
+                       (request_id, chat_id, slot, best_slot, source, kind, time.time()))
+
+    def mark_answered(self, chat_id, at=None):
+        now = time.time() if at is None else at
+        with closing(sqlite3.connect(self.send_db)) as db, db:
+            self.mark_last_send(db, chat_id, now)
+
+    @staticmethod
+    def mark_last_send(db, chat_id, now):
+        # A new inbound turn answers only the most recent send, even on repeated events.
+        db.execute('UPDATE send_choices SET answered_at=? WHERE answered_at IS NULL AND rowid=('
+                   'SELECT rowid FROM send_choices WHERE chat_id=? AND created BETWEEN ? AND ? '
+                   'ORDER BY created DESC,rowid DESC LIMIT 1)', (now, chat_id, now - 86400, now))
+
+    def reply_stats(self, days=STATS_DAYS, now=None):
+        now = time.time() if now is None else now
+        with closing(sqlite3.connect(self.send_db)) as db:
+            rows = db.execute('SELECT slot,best_slot,source,kind,created,answered_at,'
+                              'LEAD(created) OVER (PARTITION BY chat_id ORDER BY created,rowid) '
+                              'FROM send_choices WHERE created>=?',
+                              (now - days * 86400,)).fetchall()
+        sources = {name: 0 for name in ('suggestion', 'edited', 'typed', 'auto', 'unknown')}
+        slots = {str(slot): 0 for slot in range(1, REPLY_COUNT + 1)}
+        best_total = best_hits = 0
+        groups = {'ai': [0, 0], 'typed': [0, 0]}
+        delays = []
+        for slot, best_slot, source, kind, created, answered_at, next_send in rows:
+            sources[source if source in sources else 'unknown'] += 1
+            if slot is not None and str(slot) in slots:
+                slots[str(slot)] += 1
+            if best_slot is not None and slot is not None and source in ('suggestion', 'edited'):
+                best_total += 1
+                best_hits += slot == best_slot
+            group = 'ai' if source in ('suggestion', 'edited', 'auto') else 'typed' if source == 'typed' else None
+            # A send only counts once it was answered or had a full day to be answered.
+            if answered_at is None and next_send is not None and next_send - created < 86400:
+                continue
+            if group and (answered_at is not None or now - created >= 86400):
+                groups[group][0] += 1
+                if answered_at is not None:
+                    groups[group][1] += 1
+                    delays.append(max(0, answered_at - created))
+        delays.sort()
+        median = (delays[(len(delays)-1)//2] + delays[len(delays)//2])/2 if delays else None
+        rate = lambda pair: round(100 * pair[1] / pair[0]) if pair[0] else None
+        return {'days': days, 'total': len(rows), 'sources': sources, 'slots': slots,
+                'best_hit_rate': round(100 * best_hits / best_total) if best_total else None, 'best_total': best_total,
+                'answered_rate_ai': rate(groups['ai']), 'answered_rate_typed': rate(groups['typed']),
+                'answered_sample_ai': groups['ai'][0], 'answered_sample_typed': groups['typed'][0],
+                'median_answer_minutes': round(median / 60) if median is not None else None}
 
     def draft_reference(self, chat_id, index, digest):
         data = f'{chat_id}:{index}:{digest}'.encode()
@@ -274,15 +376,82 @@ class Engine:
                 'unknown' if hashlib.sha256(m['text'].encode('utf-8')).hexdigest() in pending else 'external')
 
     @staticmethod
+    def media_kind(m):
+        media = getattr(m, 'media', None)
+        if isinstance(media, dict):
+            return media.get('kind') if media.get('kind') in IMAGE_KINDS else None, None
+        if media is not None and getattr(media, 'photo', None) is not None:
+            return 'image', '[Ảnh]'
+        sticker = getattr(m, 'sticker', None)
+        if sticker is not None:
+            alt = next((a.alt for a in getattr(sticker, 'attributes', None) or [] if getattr(a, 'alt', '')), '')
+            return 'sticker', f'[Sticker {alt}]' if alt else '[Sticker]'
+        if getattr(m, 'voice', None) is not None:
+            return 'voice', '[Tin nhắn thoại]'
+        if any(getattr(m, name, None) is not None for name in ('video', 'video_note', 'gif')):
+            return 'video', '[Video]'
+        if getattr(m, 'document', None) is not None:
+            return 'file', '[Tệp]'
+        return None, None
+
+    @staticmethod
     def message_context(m):
         raw = m.raw_text
         media = getattr(m, 'media', None)
+        kind, label = Engine.media_kind(m)
         return {'id': m.id, 'out': bool(m.out),
-                'text': raw[:8000] if raw else getattr(m, 'display_text', None) or '[Tin nhắn ảnh, âm thanh hoặc nội dung khác]',
+                'text': raw[:8000] if raw else getattr(m, 'display_text', None) or label or '[Tin nhắn ảnh, âm thanh hoặc nội dung khác]',
                 **({'is_text': False} if not raw else {}),
                 **({'has_media': True} if media else {}),
                 **({'media': media} if isinstance(media, dict) else {}),
+                **({'kind': kind} if kind else {}),
                 **({'date': m.date.isoformat()} if getattr(m, 'date', None) else {})}
+
+    def can_draft(self, message):
+        """Text always gets drafts; photos and stickers only when the AI may look at them."""
+        return bool(message.get('is_text', True) or (self.config.vision and message.get('kind') in IMAGE_KINDS))
+
+    async def load_image(self, chat_id, message):
+        if not isinstance(self.client, TelegramClient):
+            return None
+        found = await self.client.get_messages(chat_id, ids=message['id'])
+        if found is None:
+            return None
+        photo = getattr(getattr(found, 'media', None), 'photo', None)
+        sticker = getattr(found, 'sticker', None)
+        if photo is not None:
+            # A mid-sized rendition keeps requests small; the original adds little for a chat reply.
+            types = {getattr(size, 'type', '') for size in getattr(photo, 'sizes', None) or []}
+            thumb = next((t for t in ('y', 'x', 'm') if t in types), None)
+            data, mime = await self.client.download_media(found, file=bytes, thumb=thumb), 'image/jpeg'
+        elif sticker is not None and getattr(sticker, 'mime_type', '') == 'image/webp' and (sticker.size or 0) <= MAX_IMAGE_BYTES:
+            data, mime = await self.client.download_media(found, file=bytes), 'image/webp'
+        else:
+            return None
+        return {'mime': mime, 'data': data} if isinstance(data, bytes) and 0 < len(data) <= MAX_IMAGE_BYTES else None
+
+    async def recent_images(self, chat_id, messages):
+        """Pictures the other side sent since the owner last wrote, newest last."""
+        if not self.config.vision:
+            return []
+        pending = []
+        for m in reversed(messages):
+            if m['out']:
+                break
+            if m.get('kind') in IMAGE_KINDS:
+                pending.append(m)
+            if len(pending) == MAX_IMAGES:
+                break
+        images = []
+        for m in reversed(pending):
+            # Media may be edited or revoked without changing the platform message ID.
+            try:
+                image = await asyncio.wait_for(self.load_image(chat_id, m), 15)
+            except Exception:
+                continue
+            if image and self.config.vision:
+                images.append({**image, 'message_id': m['id']})
+        return images
 
     async def style_history(self, chat_id):
         if not isinstance(self.client, TelegramClient):
@@ -312,6 +481,25 @@ class Engine:
                    and m.get('is_text', True) and not m.get('has_media') and not m.get('media')
                    and 0 < len(m['text'].strip()) <= STYLE_MAX_CHARS][:STYLE_LIMIT]
         return samples[::-1]
+
+    def style_traits(self, chat_id, profile, samples):
+        # Only numeric traits from the same relationship category can cross chats.
+        self.voice_traits.pop(chat_id, None)
+        category = ' '.join(profile['relationship'].casefold().split())
+        if not category or not profile['learn_edits'] or chat_id in self.hidden_chats:
+            return {}
+        if len(samples) >= 5:
+            self.voice_traits[chat_id] = (category, {
+                'avg_words': round(sum(len(t.split()) for t in samples) / len(samples)),
+                'emoji_pct': round(100 * sum(bool(re.search(r'[\U0001F300-\U0001FAFF☺♥❤]', t)) for t in samples) / len(samples)),
+                'multiline_pct': round(100 * sum('\n' in t for t in samples) / len(samples)),
+                'short_forms_pct': round(100 * sum(bool(re.search(r'\b(ko|k|dc|đc|nt|ok|vs|bt)\b', t, re.I)) for t in samples) / len(samples))
+            })
+        if len(samples) >= OWN_VOICE_ENOUGH:
+            return {}
+        pools = [traits for cid, (group, traits) in self.voice_traits.items()
+                 if group == category and cid != chat_id and cid not in self.hidden_chats]
+        return {k: round(sum(t[k] for t in pools) / len(pools)) for k in pools[0]} if pools else {}
 
     async def propose_contact(self, chat_id):
         if not self.connected:
@@ -350,13 +538,17 @@ class Engine:
 
     async def update_contact(self, chat_id, profile=None, example_id=None, reset=False):
         async with self.send_lock:
+            self.voice_traits.pop(chat_id, None)
+            self.style_cache.pop(chat_id, None)
             with closing(sqlite3.connect(self.send_db)) as db, db:
                 if reset:
                     db.execute('DELETE FROM contact_profiles WHERE chat_id=?', (chat_id,))
                     db.execute('DELETE FROM learned_edits WHERE chat_id=?', (chat_id,))
+                    db.execute('DELETE FROM goal_progress WHERE chat_id=?', (chat_id,))
                 elif example_id is not None:
                     db.execute('DELETE FROM learned_edits WHERE chat_id=? AND id=?', (chat_id, example_id))
                 else:
+                    db.execute('DELETE FROM goal_progress WHERE chat_id=? AND goal_hash<>?', (chat_id, self.goal_hash(profile.goal)))
                     db.execute('INSERT OR REPLACE INTO contact_profiles VALUES (?,?)', (chat_id, profile.model_dump_json()))
                 db.execute('UPDATE idle_suggestions SET suggested=0,drafts=NULL WHERE chat_id=?', (chat_id,))
             self.invalidate(chat_id)
@@ -377,6 +569,7 @@ class Engine:
             with closing(sqlite3.connect(self.send_db)) as db, db:
                 db.execute('INSERT OR IGNORE INTO hidden_chats VALUES (?)', (chat_id,))
             self.hidden_chats.add(chat_id)
+            self.voice_traits.pop(chat_id, None)
             self.style_cache.pop(chat_id, None)
             self.settings_revision += 1
             config = self.config.model_copy(deep=True)
@@ -560,7 +753,7 @@ class Engine:
             return False
         state = self.chat_state(chat_id)
         return bool(not state['replies'] and state['messages'] and not state['messages'][-1]['out']
-                    and state['messages'][-1].get('is_text', True))
+                    and self.can_draft(state['messages'][-1]))
 
     def schedule(self, chat_id):
         if self.stopping or chat_id in self.hidden_chats or chat_id not in self.config.watched or not self.config.enabled:
@@ -596,7 +789,7 @@ class Engine:
                 state = self.chat_state(chat_id)
                 if self.followup_due(chat_id):
                     await self.generate_once(chat_id, followup=True)
-                elif state.get('reply_kind') != 'followup' and state['messages'] and not state['messages'][-1]['out'] and state['messages'][-1].get('is_text', True):
+                elif state.get('reply_kind') != 'followup' and state['messages'] and not state['messages'][-1]['out'] and self.can_draft(state['messages'][-1]):
                     revision = state['version']
                     if self.pending_auto_message(chat_id, state['messages'][-1]['id']):
                         state['status'] = f'Tự chat: đợi {AUTO_QUIET_SECONDS} giây để gom tin nhắn…'
@@ -662,48 +855,83 @@ class Engine:
                     raise HTTPException(429, 'Đã đạt 120 lượt AI/giờ. Vui lòng thử lại sau.')
                 return False
             state['status'] = 'Đang tạo gợi ý…'
-            profile = self.contact_context(chat_id)['profile']
+            private = not (followup or public_comment)
+            contact = self.contact_context(chat_id)
+            profile = contact['profile']
+            goal = '' if public_comment else ' '.join(profile.get('goal', '').split())
             samples = await self.style_samples(chat_id, profile['learn_edits'])
+            images = [] if public_comment else await self.recent_images(chat_id, state['messages'])
+            if revision != state['version'] or config != self.config.model_dump():
+                return False
+            personal = {
+                'profile': {k: v for k, v in profile.items() if k != 'goal'}, 'style_samples': samples,
+                'intent': choice.get('intent', ''), 'action': action, 'reply_index': reply_index, 'now': local_now(),
+                # Before/after pairs teach what the owner keeps correcting, not just how they sound.
+                'edit_examples': [{'ai': e['original'], 'self': e['edited']}
+                                  for e in reversed(contact['examples'][:EDIT_EXAMPLE_LIMIT])] if profile['learn_edits'] else [],
+                'style_traits': self.style_traits(chat_id, profile, samples) if private else {},
+                'pick_habit': self.pick_habit(chat_id) if private else None,
+                'goal': goal, 'goal_progress': contact['goal_progress'] if goal else None,
+            }
+            extra = {'followup': True} if followup else {}
+            if public_comment:
+                extra['public_comment'] = True
             candidates = [choice['model']] + ([choice['backup_model']] if choice.get('backup_model') else [])
+            result = None
             for index, selected in enumerate(candidates):
-                if revision != state['version'] or config != self.config.model_dump():
-                    return False
-                while self.calls and time.monotonic() - self.calls[0] >= 3600:
-                    self.calls.popleft()
-                if len(self.calls) >= 120:
-                    self.retry_chats[chat_id] = self.calls[0] + 3601
-                    state['status'] = 'Đã đạt giới hạn 120 lượt AI/giờ; thử lại sau'
-                    if manual:
-                        raise HTTPException(429, 'Đã đạt giới hạn AI/giờ')
-                    return False
-                self.calls.append(time.monotonic())
-                self.last_call[chat_id] = time.monotonic()
-                try:
-                    extra = {'followup': True} if followup else {}
-                    extra['personalization'] = {'profile': profile, 'style_samples': samples,
-                                                'intent': choice.get('intent', ''), 'action': action,
-                                                'reply_index': reply_index, 'now': datetime.now(timezone.utc).isoformat()}
-                    if public_comment:
-                        extra['public_comment'] = True
-                    result = await asyncio.to_thread(request_replies,
-                        (self.proxy_url, selected, self.proxy_key, True, choice.get('styles') or [choice['style']]),
-                        state['messages'].copy(), previous=previous,
-                        **extra)
-                    break
-                except Exception:
+                attempt_images = [] if selected in self.no_vision_models else images
+                for _ in range(2):
                     if revision != state['version'] or config != self.config.model_dump():
                         return False
-                    if index == len(candidates) - 1:
-                        raise
-                    state['status'] = 'Model chính lỗi; đang dùng model dự phòng…'
+                    while self.calls and time.monotonic() - self.calls[0] >= 3600:
+                        self.calls.popleft()
+                    if len(self.calls) >= 120:
+                        self.retry_chats[chat_id] = self.calls[0] + 3601
+                        state['status'] = 'Đã đạt giới hạn 120 lượt AI/giờ; thử lại sau'
+                        if manual:
+                            raise HTTPException(429, 'Đã đạt giới hạn AI/giờ')
+                        return False
+                    self.calls.append(time.monotonic())
+                    self.last_call[chat_id] = time.monotonic()
+                    try:
+                        result = await asyncio.to_thread(request_replies,
+                            (self.proxy_url, selected, self.proxy_key, True, choice.get('styles') or [choice['style']]),
+                            state['messages'].copy(), previous=previous,
+                            personalization={**personal, 'images': attempt_images}, **extra)
+                        break
+                    except ImagesRejected:
+                        # Remember text-only models so later drafts do not pay for a refused request.
+                        self.no_vision_models.add(selected)
+                        attempt_images = []
+                        state['status'] = 'Model chưa đọc được ảnh; đang soạn từ nội dung chữ…'
+                    except Exception:
+                        if revision != state['version'] or config != self.config.model_dump():
+                            return False
+                        if index == len(candidates) - 1:
+                            raise
+                        state['status'] = 'Model chính lỗi; đang dùng model dự phòng…'
+                        break
+                if result is not None:
+                    break
+            if result is None:
+                return False
             if revision == state['version'] and config == self.config.model_dump():
                 self.retry_chats.pop(chat_id, None)
-                private = not (followup or public_comment)
                 state['mood'] = result.mood if private else None
                 if private and result.hold:
                     state['auto_hold_reason'] = 'mood'
                 elif not private or reply_index is None:
                     state.pop('auto_hold_reason', None)
+                state['read'] = result.read if private else None
+                state['directions'] = result.directions if private else []
+                progress = result.goal if private and goal else None
+                state['goal'] = progress
+                if progress:
+                    self.save_goal_progress(chat_id, goal, progress)
+                # Agreement, hesitation, refusal or a missing assessment always wait for the owner.
+                if (private and goal and (not progress or progress['stage'] in HOLD_GOAL_STAGES)
+                        and state.get('auto_hold_reason') != 'mood' and (progress or reply_index is None)):
+                    state['auto_hold_reason'] = 'goal'
                 replies = result.replies
                 if reply_index is not None:
                     sources = (state.get('source_replies', []) + [''] * len(previous))[:len(previous)]
@@ -715,6 +943,12 @@ class Engine:
                 if reply_index is None:
                     state['source_replies'] = replies.copy()
                 state['best'] = result.best if private and [text.strip() for text in replies] == result.replies else None
+                state['scores'] = result.scores if private else None
+                if private and reply_index is not None and result.scores:
+                    state['scores'] = [score if i < len(replies) and result.replies[i] == replies[i] else None
+                                       for i, score in enumerate(result.scores)]
+                # A manual rewrite must never become a pending automatic send.
+                state['should_reply'] = result.should_reply if private and manual is None else None
                 state['replies'] = replies
                 state['reply_kind'] = 'followup' if followup else 'reply'
                 state['used_model'] = selected
@@ -726,10 +960,28 @@ class Engine:
                 return True
         return False
 
+    @staticmethod
+    def auto_index(state):
+        scores = state.get('scores')
+        if (not isinstance(scores, list) or len(scores) != REPLY_COUNT or len(state['replies']) != REPLY_COUNT
+                or any(type(n) is not int or not 0 <= n <= 100 for n in scores) or max(scores) < AUTO_MIN_SCORE):
+            return None
+        slot = (state.get('best') or {}).get('slot')
+        if type(slot) is int and 1 <= slot <= len(scores) and scores[slot-1] == max(scores):
+            return slot-1
+        return scores.index(max(scores))
+
     def hold_auto_reply(self, state):
-        if state.get('auto_hold_reason') != 'mood':
+        reason = state.get('auto_hold_reason')
+        if reason:
+            state['status'] = ('Tự chat: mục tiêu đang ở bước quan trọng · chờ anh duyệt'
+                               if reason == 'goal' else 'Tự chat: chờ anh xem và gửi')
+        elif state.get('should_reply') is False:
+            state['status'] = 'Tự chat: có thể kết thúc tại đây · không tự gửi'
+        elif state.get('should_reply') is not True or self.auto_index(state) is None:
+            state['status'] = f'Tự chat: thiếu đánh giá hoặc điểm dưới {AUTO_MIN_SCORE}% · chờ anh duyệt'
+        else:
             return False
-        state['status'] = 'Tự chat: chờ anh xem và gửi'
         return True
 
     async def auto_reply(self, chat_id):
@@ -742,16 +994,18 @@ class Engine:
                 or not state['messages'][-1].get('is_text', True)):
             return
         incoming_id = state['messages'][-1]['id']
-        revision, text = state['version'], state['replies'][0]
+        revision = state['version']
         if not self.pending_auto_message(chat_id, incoming_id):
             return
         if self.hold_auto_reply(state):
             return
-        state['status'] = f'Tự chat: chờ {AUTO_CANCEL_SECONDS} giây trước khi gửi; tắt Tự chat để dừng'
+        index = self.auto_index(state)
+        text = state['replies'][index]
+        state['status'] = f'Tự chat: ô {index+1} · chờ {AUTO_CANCEL_SECONDS} giây trước khi gửi; tắt Tự chat để dừng'
         await asyncio.sleep(AUTO_CANCEL_SECONDS)
         if not self.config.enabled or chat_id not in self.config.auto_chats or revision != state['version']:
             return
-        if self.hold_auto_reply(state) or not state['replies'] or text != state['replies'][0]:
+        if self.hold_auto_reply(state) or self.auto_index(state) != index or text != state['replies'][index]:
             return
         key = str(uuid5(NAMESPACE_URL, f'telegram-reply:auto:{chat_id}:{incoming_id}'))
         with closing(sqlite3.connect(self.send_db)) as db, db:
@@ -807,10 +1061,12 @@ class Engine:
                 if self.hold_auto_reply(state):
                     raise HTTPException(409, 'Anh cần xem gợi ý trước khi gửi')
                 if (state.get('reply_kind') == 'followup' or not state['replies']
-                        or state['replies'][0] != request.text or not state['messages']
+                        or state['replies'][self.auto_index(state)] != request.text or not state['messages']
                         or state['messages'][-1]['out'] or not state['messages'][-1].get('is_text', True)):
                     raise HTTPException(409, 'Tin mới hoặc gợi ý đã đổi; chưa Tự chat')
             originals = state.get('source_replies', [])
+            best_slot = (state.get('best') or {}).get('slot')
+            draft_kind = state.get('reply_kind') or 'reply'
             index = request.reply_index
             original = originals[index] if index is not None and index < len(originals) else ''
             ref_ok = request.draft_ref is not None and index is not None and hmac.compare_digest(
@@ -830,6 +1086,14 @@ class Engine:
                 source = 'unknown'  # A retained draft from a previous server process.
             else:
                 source = 'typed'
+            if automatic:
+                slot = self.auto_index(state) + 1
+            elif index is not None and source in ('suggestion', 'edited'):
+                slot = index + 1
+            elif source == 'suggestion':
+                slot = next((i + 1 for i, text in enumerate(originals) if text and text.strip() == request.text.strip()), None)
+            else:
+                slot = None
             with closing(sqlite3.connect(self.send_db)) as db, db:
                 db.execute('INSERT INTO sends(request_id,chat_id,text_hash,message_id) VALUES (?,?,?,NULL)',
                            (request.request_id, chat_id, digest))
@@ -863,11 +1127,13 @@ class Engine:
                 self.sending.discard(chat_id)
                 if chat_id in self.pending:
                     self.schedule(chat_id)
-            if learning_original:
+            # Bookkeeping failures must never turn a confirmed send into a retry.
+            for record in (lambda: learning_original and self.learn_edit(chat_id, learning_original, request.text),
+                           lambda: self.record_choice(request.request_id, chat_id, slot, best_slot, source, draft_kind)):
                 try:
-                    self.learn_edit(chat_id, learning_original, request.text)
+                    record()
                 except sqlite3.Error:
-                    pass  # A learning failure must never turn a confirmed send into a retry.
+                    pass
             try:
                 await self.refresh(chat_id)
             except Exception:
@@ -888,6 +1154,11 @@ class Engine:
     async def on_new_message(self, event):
         if not getattr(event, 'out', False):
             self.incoming_notification(event.chat_id, getattr(event, 'id', 0))
+            try:
+                stamp = getattr(getattr(event, 'message', None), 'date', None)
+                self.mark_answered(event.chat_id, stamp.timestamp() if stamp else None)
+            except sqlite3.Error:
+                pass
         await self.on_message(event, edited=False)
 
     async def on_message(self, event, edited=True):
@@ -967,7 +1238,7 @@ class Engine:
             await self.client.disconnect()
 
 
-AI_FIELDS = ('model', 'backup_model', 'style', 'styles', 'enabled')
+AI_FIELDS = ('model', 'backup_model', 'style', 'styles', 'enabled', 'vision')
 
 
 class SharedAI:
@@ -1121,6 +1392,14 @@ def create_app(engine, token=None, start_engine=True, threads_engine=None, threa
         rows.sort(key=lambda row: -row['activity'])
         return {'chats': rows}
 
+    @app.get('/api/stats')
+    async def stats():
+        rows = []
+        for source, label in ((engine, 'Telegram'), (zalo_engine, 'Zalo 1'), (zalo_second_engine, 'Zalo 2')):
+            if source is not None:
+                rows.append({'platform': label, **source.reply_stats()})
+        return {'platforms': rows}
+
     media_slots = asyncio.Semaphore(3)
 
     @app.get('/api/chats/{chat_id}/messages/{message_id}/media')
@@ -1201,7 +1480,7 @@ def create_app(engine, token=None, start_engine=True, threads_engine=None, threa
         check_chat(chat_id)
         shared = getattr(engine, 'shared_ai', None)
         if shared:
-            choice = ManualRequest(**{k:v for k,v in shared.values.items() if k != 'enabled'}, intent=choice.intent)
+            choice = ManualRequest(**{k:v for k,v in shared.values.items() if k in ManualRequest.model_fields and k != 'intent'}, intent=choice.intent)
         try:
             if not engine.models:
                 await engine.load_models()

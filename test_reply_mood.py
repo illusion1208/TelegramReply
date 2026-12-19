@@ -115,6 +115,7 @@ class MoodFlowTests(unittest.IsolatedAsyncioTestCase):
         engine.client.messages.append(msg(51, 'Cậu còn file PDF không?'))
         await engine.refresh(1)
         state = await self.generate(result(mood=CLEAR, hold=False))
+        state.update(replies=REPLIES + ['four'], scores=[92,75,77,80], should_reply=True)
         async def detected_during_wait(_):
             state['auto_hold_reason'] = 'mood'
         with patch('server.asyncio.sleep', side_effect=detected_during_wait):

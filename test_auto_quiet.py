@@ -26,7 +26,7 @@ class QuietTests(unittest.IsolatedAsyncioTestCase):
                 engine.client.messages.append(fixtures.msg(51, 'second', out=outgoing))
                 await engine.refresh(1)
 
-        result = ReplyResult(['one', 'two', 'three', 'four'], hold=False)
+        result = ReplyResult(['one', 'two', 'three', 'four'], hold=False, scores=[77,78,94,81], should_reply=True)
         with patch('server.asyncio.sleep', side_effect=sleep), patch('server.request_replies', return_value=result) as ai:
             await engine._process(1)
         return ai, waits
@@ -37,7 +37,9 @@ class QuietTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m['id'] for m in ai.call_args.args[1][-2:]], [50, 51])
         self.assertEqual(waits.count(1), 4 + AUTO_QUIET_SECONDS)
         self.assertEqual(waits[-1], AUTO_CANCEL_SECONDS)
-        self.assertEqual(self.engine.client.messages[-1].raw_text, 'one')
+        self.assertEqual(self.engine.client.messages[-1].raw_text, 'three')
+        with closing(sqlite3.connect(self.engine.send_db)) as db:
+            self.assertEqual(db.execute('SELECT slot,source FROM send_choices').fetchone(), (3,'auto'))
 
     async def test_phone_reply_cancels_generation(self):
         ai, waits = await self.run_burst(True)

@@ -87,7 +87,7 @@ class ProvenanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.lookup(typed), (55, 'typed'))
         engine.client.messages.append(msg(56, 'Another incoming'))
         await engine.refresh(1)
-        state['replies'] = ['Auto text', 'B', 'C']
+        state.update(replies=['Auto text', 'B', 'C', 'D'], scores=[90,80,70,60], should_reply=True)
         engine.config = Settings(watched=[1], auto_chats=[1])
         auto = SendRequest(text='Auto text', version=state['version'], request_id=str(uuid4()))
         await engine.send(1, auto, automatic=True)

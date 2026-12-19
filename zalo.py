@@ -14,6 +14,7 @@ from urllib.request import Request, build_opener, ProxyHandler
 
 from fastapi import HTTPException
 from core import CONTEXT_LIMIT, STYLE_MAX_CHARS, STYLE_SCAN_LIMIT
+from ai import MAX_IMAGE_BYTES
 from server import Engine, SendNotAttempted
 
 
@@ -194,11 +195,25 @@ class ZaloEngine(Engine):
             row = db.execute('SELECT id FROM zalo_messages WHERE chat_id=? AND external_id=?', (chat_id, external)).fetchone()
             if not message['out'] and message.get('source') == 'live' and chat_id not in self.hidden_chats:
                 db.execute('INSERT OR IGNORE INTO unread_messages SELECT ?,? WHERE ? > COALESCE((SELECT through_id FROM chat_reads WHERE chat_id=?),0)', (chat_id,row[0],row[0],chat_id))
+                if prior is None:
+                    # Only sends made before this message can count as answered by it.
+                    arrived = stamp / 1000 if stamp is not None else time.time()
+                    self.mark_last_send(db, chat_id, arrived)
         if message['out']:
             self.style_cache.pop(chat_id, None)
         if stamp is not None:
             self.chat_activity[chat_id] = max(self.chat_activity.get(chat_id,0), stamp/1000)
         return row[0], prior is None
+
+    async def load_image(self, chat_id, message):
+        media = self.media_for_message(chat_id, message['id'])
+        if not media:
+            return None
+        from media_preview import download_preview
+        content, kind = await asyncio.to_thread(download_preview, media['url'])
+        if kind not in ('image/png', 'image/jpeg', 'image/webp') or len(content) > MAX_IMAGE_BYTES:
+            return None
+        return {'mime': kind, 'data': content}
 
     def media_for_message(self, chat_id, message_id):
         if chat_id in self.hidden_chats:
@@ -270,7 +285,7 @@ class ZaloEngine(Engine):
                 'phone_sync_ready':self.connected and self.bridge_state.get('phone_sync_ready') is True,
                 'history_status':self.bridge_state.get('history_status','idle'),
                 'history_received':self.bridge_state.get('history_received',0),
-                'history_note':'Tin cũ hiển thị theo dữ liệu Zalo trả về; có thể không đầy đủ. Ảnh/sticker được hiển thị khi Zalo cung cấp liên kết; ảnh, âm thanh và E2EE chưa được đưa vào AI.'}
+                'history_note':'Tin cũ hiển thị theo dữ liệu Zalo trả về; có thể không đầy đủ. Ảnh/sticker được hiển thị khi Zalo cung cấp liên kết và được đưa cho AI xem khi bật trong Cài đặt; âm thanh và E2EE chưa hỗ trợ.'}
 
     async def start_phone_sync(self, options=None):
         try:

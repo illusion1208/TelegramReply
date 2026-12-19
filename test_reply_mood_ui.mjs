@@ -28,7 +28,8 @@ test('an older concurrent chat read cannot restore the note after a newer read c
     isThreadsInbox: false, replyRequestEpoch: 0, chatRequestSeq: 1, activeChatId: 7,
     chatSnapshotRequest: 0, chatSnapshotApplied: 0, latestContextVersion: null,
     activeChatStatusBadge: {}, messageItems: {firstChild: true}, chatMessagesStream: {},
-    renderMessages() {}, acknowledgeRead() {}, renderMood(note) { observed.push(note); },
+    renderMessages() {}, acknowledgeRead() {}, renderMood(note) { observed.push(note); }, renderInsights() {},
+    scoreSnapshot: null, invalidScores: [], replyScores: [],
     singleRewrite: null, replyTextareas: fields, replyTextarea1: fields[0], replyTextarea2: fields[1],
     replyTextarea3: fields[2], lastChatVersion: null, lastRepliesSignature: '', cardDraftRefs: [],
     document: {getElementById: () => ({classList: {toggle() {}}})},
@@ -63,4 +64,24 @@ test('fourth recommendation displays as plain text and hides when a draft is edi
   context.replyTextareas[3].value = 'D edited';
   context.renderBest(null);
   assert.equal(box.textContent, '');
+});
+
+
+test('scores stay tied to unedited drafts and the current context', () => {
+  const badges = Array.from({length: 4}, () => ({textContent: ''}));
+  const labels = Array.from({length: 4}, () => ({textContent: ''}));
+  const values = ['A', 'B', 'C', 'D'];
+  const c = vm.createContext({
+    replyTextareas: values.map((value, i) => ({value, parentElement: {querySelector: () => badges[i]}})),
+    mobileRows: labels.map(label => ({querySelector: () => label})), replyLabels: values,
+    replyScores: [90, null, 101, 75], invalidScores: [], rankedReplies: values,
+    lastChatVersion: 2, latestContextVersion: 2, mobileComposer: {value: 'A'},
+  });
+  vm.runInContext(html.slice(html.indexOf('      function renderScores('), html.indexOf('      function renderMood(')), c);
+  c.renderScores(0);
+  assert.deepEqual(badges.map(b => b.textContent), ['90%', '', '', '75%']);
+  c.invalidScores[0] = true;
+  c.latestContextVersion = 3;
+  c.renderScores(null);
+  assert.deepEqual(badges.map(b => b.textContent), ['', '', '', '']);
 });
